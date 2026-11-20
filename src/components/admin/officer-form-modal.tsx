@@ -272,10 +272,10 @@ export function OfficerFormModal({ mode = 'add', officer, trigger }: OfficerForm
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent className="w-[calc(100%-2rem)] sm:max-w-[550px] p-0 overflow-hidden rounded-[32px] border-none shadow-2xl bg-popover max-h-[90vh] overflow-y-auto">
-        <DialogHeader className="p-6 sm:p-8 border-b border-border bg-muted/30">
-          <DialogTitle className="text-xl font-black text-foreground flex items-center gap-3 uppercase tracking-tighter">
-            {mode === 'add' ? <UserPlus className="h-6 w-6 text-primary" /> : <Edit2 className="h-6 w-6 text-primary" />}
+      <DialogContent className="w-[calc(100%-1.5rem)] sm:max-w-[550px] p-0 overflow-hidden rounded-[24px] sm:rounded-[32px] border-none shadow-2xl bg-popover max-h-[90dvh] overflow-y-auto">
+        <DialogHeader className="p-4 sm:p-8 border-b border-border bg-muted/30">
+          <DialogTitle className="text-lg sm:text-xl font-black text-foreground flex items-center gap-3 uppercase tracking-tighter pr-8">
+            {mode === 'add' ? <UserPlus className="h-5 w-5 sm:h-6 sm:w-6 text-primary shrink-0" /> : <Edit2 className="h-5 w-5 sm:h-6 sm:w-6 text-primary shrink-0" />}
             {mode === 'add' ? t.officerModal.titleAdd : t.officerModal.titleEdit}
           </DialogTitle>
         </DialogHeader>
@@ -298,8 +298,8 @@ export function OfficerFormModal({ mode = 'add', officer, trigger }: OfficerForm
           </div>
         ) : (
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="p-6 sm:p-8 space-y-6 bg-card">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <form onSubmit={form.handleSubmit(onSubmit)} className="p-4 sm:p-8 space-y-4 sm:space-y-6 bg-card">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 sm:gap-6">
               <FormField
                 control={form.control}
                 name="fullName"

@@ -39,7 +39,7 @@ import {
   Filter,
 } from 'lucide-react';
 import Link from 'next/link';
-import { cn } from '@/lib/utils';
+import { cn, safeParseDate, safeFormatDate } from '@/lib/utils';
 import { format, isSameMonth, isSameWeek } from 'date-fns';
 import { useFirestore, useCollection, useMemoFirebase, useUser, useDoc } from '@/firebase';
 import { collection, query, limit, doc } from 'firebase/firestore';
@@ -112,10 +112,11 @@ export default function LeaderboardPage() {
     if (!dateStr) return periodScope === 'ALL_TIME';
     if (periodScope === 'ALL_TIME') return true;
     if (periodScope === 'EXACT_DATE') {
+      if (!selectedDate) return true;
       return dateStr.startsWith(selectedDate);
     }
-    const d = new Date(dateStr);
-    if (isNaN(d.getTime())) return false;
+    const d = safeParseDate(dateStr);
+    if (!d) return false;
     const now = new Date();
     if (periodScope === 'THIS_MONTH') return isSameMonth(d, now);
     if (periodScope === 'THIS_WEEK') return isSameWeek(d, now, { weekStartsOn: 1 });
@@ -123,7 +124,7 @@ export default function LeaderboardPage() {
   };
 
   const leaderboardData = useMemo(() => {
-    if (!allUsers || !selectedDate) return [];
+    if (!allUsers) return [];
 
     // Map of officerId -> Combined Telecom + RID Quality metrics
     const statsMap = new Map<
@@ -330,8 +331,9 @@ export default function LeaderboardPage() {
   };
 
   const handleExportExcel = () => {
-    if (filteredLeaderboard.length === 0 || !profile) return;
+    if (filteredLeaderboard.length === 0 || !user) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const exportData = filteredLeaderboard.map((l) =>
       rankingMode === 'TELECOM_INTAKE'
@@ -364,12 +366,12 @@ export default function LeaderboardPage() {
     const ws = XLSX.utils.json_to_sheet(exportData);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Leaderboard');
-    XLSX.writeFile(wb, `Bureau_Leaderboard_${rankingMode}_${selectedDate}.xlsx`);
+    XLSX.writeFile(wb, `Bureau_Leaderboard_${rankingMode}_${selectedDate || 'all'}.xlsx`);
 
     logAuditAction(
       db,
-      user!,
-      profile.fullName,
+      user,
+      actorName,
       'PERFORMANCE_REVIEW',
       'leaderboard',
       `Exported Excel performance leaderboard (${rankingMode}) for scope ${periodScope}.`
@@ -383,8 +385,9 @@ export default function LeaderboardPage() {
   };
 
   const handleExportPDF = () => {
-    if (filteredLeaderboard.length === 0 || !profile) return;
+    if (filteredLeaderboard.length === 0 || !user) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const docPdf = new jsPDF('l', 'mm', 'a4');
     docPdf.text(
@@ -462,12 +465,12 @@ export default function LeaderboardPage() {
       headStyles: { fillColor: [37, 99, 235] },
     });
 
-    docPdf.save(`Bureau_Leaderboard_${rankingMode}_${selectedDate}.pdf`);
+    docPdf.save(`Bureau_Leaderboard_${rankingMode}_${selectedDate || 'all'}.pdf`);
 
     logAuditAction(
       db,
-      user!,
-      profile.fullName,
+      user,
+      actorName,
       'PERFORMANCE_REVIEW',
       'leaderboard',
       `Exported PDF performance ledger (${rankingMode}) for scope ${periodScope}.`
@@ -480,7 +483,7 @@ export default function LeaderboardPage() {
     setTimeout(() => setIsExporting(false), 800);
   };
 
-  if (isReportsLoading || isRegsLoading || isUsersLoading || !selectedDate) {
+  if (isReportsLoading || isRegsLoading || isUsersLoading) {
     return (
       <div className="flex h-[60vh] items-center justify-center">
         <Loader2 className="h-10 w-10 animate-spin text-primary opacity-20" />
@@ -509,7 +512,7 @@ export default function LeaderboardPage() {
                   ? format(new Date(), 'MMMM yyyy')
                   : periodScope === 'THIS_WEEK'
                   ? t.leaderboardPage.periodWeek
-                  : format(new Date(selectedDate), 'MMMM dd, yyyy')}
+                  : safeFormatDate(selectedDate, 'MMMM dd, yyyy', t.leaderboardPage.periodAll)}
               </p>
             </div>
           </div>

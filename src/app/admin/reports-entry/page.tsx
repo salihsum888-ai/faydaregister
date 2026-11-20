@@ -254,8 +254,8 @@ export default function AdminReportsEntryPage() {
       <div className="grid grid-cols-1 xl:grid-cols-12 gap-8">
         <div className="xl:col-span-8 space-y-8">
           <Card className="border-none shadow-sm bg-card overflow-hidden rounded-[32px]">
-            <CardHeader className="bg-muted/30 border-b border-border p-6 md:p-8">
-              <div className="flex items-center justify-between">
+            <CardHeader className="bg-muted/30 border-b border-border p-4 sm:p-6 md:p-8">
+              <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <CardTitle className="text-lg font-bold text-foreground flex items-center gap-2 uppercase tracking-tight">
                     <ClipboardEdit className="h-5 w-5 text-primary" />
@@ -314,7 +314,7 @@ export default function AdminReportsEntryPage() {
                       <Input type="date" value={dailyDate} onChange={e => setDailyDate(e.target.value)} className={cn("h-12 bg-background border-border rounded-xl font-bold", isDailyDuplicate && "border-rose-500/50")} />
                     </div>
 
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="space-y-2">
                         <Label className="text-[10px] font-bold uppercase text-muted-foreground tracking-wider ml-1">{t.adminReportsEntry.ethioLabel}</Label>
                         <Input type="number" min={0} value={dailyEthio} onFocus={e => e.currentTarget.select()} onChange={e => setDailyEthio(e.target.value)} className="h-12 bg-background border-border rounded-xl font-black text-emerald-600" />
@@ -375,7 +375,7 @@ export default function AdminReportsEntryPage() {
 
                   <div className="md:col-span-2 space-y-2">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest ml-1">{t.adminReportsEntry.reportingPeriodLabel}</Label>
-                    <div className="flex gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <Select value={histMonth} onValueChange={setHistMonth}>
                         <SelectTrigger className="h-12 bg-background border-border rounded-xl font-bold">
                           <SelectValue />
@@ -396,21 +396,21 @@ export default function AdminReportsEntryPage() {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 md:grid-cols-4 gap-6">
+                <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 sm:gap-6">
                   <ProxyField label={t.adminReportsEntry.ethioIntakeField} value={histEthio} onChange={setHistEthio} color="emerald" />
                   <ProxyField label={t.adminReportsEntry.safaricomIntakeField} value={histSafaricom} onChange={setHistSafaricom} color="orange" />
                   <ProxyField label={t.adminReportsEntry.processedField} value={histProcessed} onChange={setHistProcessed} color="blue" />
                   <ProxyField label={t.adminReportsEntry.rejectedField} value={histRejected} onChange={setHistRejected} color="rose" />
                 </div>
 
-                <div className="flex items-center justify-between p-6 bg-amber-500/5 border border-amber-500/10 rounded-[28px]">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 p-4 sm:p-6 bg-amber-500/5 border border-amber-500/10 rounded-[28px]">
                    <div className="space-y-0.5">
                      <p className="text-[10px] font-black text-amber-600 uppercase tracking-widest">{t.adminReportsEntry.calculatedAggregateLabel}</p>
                      <p className="text-3xl font-black text-amber-700">
                         {Math.max(0, parseInt(histEthio, 10) || 0) + Math.max(0, parseInt(histSafaricom, 10) || 0)}
                      </p>
                    </div>
-                   <Button type="submit" disabled={!histOfficerId} className="h-14 px-10 bg-amber-600 hover:bg-amber-700 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl shadow-amber-600/10 transition-all active:scale-[0.98]">
+                   <Button type="submit" disabled={!histOfficerId} className="w-full sm:w-auto h-14 px-6 sm:px-10 bg-amber-600 hover:bg-amber-700 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl shadow-amber-600/10 transition-all active:scale-[0.98]">
                       <CheckCircle2 className="mr-2 h-4 w-4" /> {t.adminReportsEntry.finalizeArchiveBtn}
                    </Button>
                 </div>

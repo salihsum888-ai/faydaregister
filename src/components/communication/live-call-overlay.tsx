@@ -25,7 +25,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
 import { CallSession, CallParticipantState, Conversation, UserProfile } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import { cn, safeTimeMs } from '@/lib/utils';
 import { useTranslation } from '@/i18n/language-provider';
 import {
   ensureRingtoneAudioUnlocked,
@@ -388,7 +388,7 @@ export function LiveCallOverlay({
       setCallElapsedSeconds(0);
       return;
     }
-    const startMs = new Date(activeCall.connectedAt || new Date().toISOString()).getTime();
+    const startMs = safeTimeMs(activeCall.connectedAt) || Date.now();
     const updateTimer = () => {
       const diff = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
       setCallElapsedSeconds(diff);
@@ -404,7 +404,7 @@ export function LiveCallOverlay({
       setRingingElapsedSeconds(0);
       return;
     }
-    const startMs = new Date(activeCall.startedAt).getTime();
+    const startMs = safeTimeMs(activeCall.startedAt) || Date.now();
     const interval = setInterval(() => {
       const elapsed = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
       setRingingElapsedSeconds(elapsed);

@@ -78,6 +78,7 @@ export interface Notification {
   type: 'info' | 'success' | 'warning' | 'error';
   isRead: boolean;
   createdAt: string;
+  actionHref?: string;
 }
 
 export interface SharedRegistrationPayload {
@@ -144,10 +145,18 @@ export interface Announcement {
   title: string;
   content: string;
   type: 'info' | 'alert' | 'update';
+  author?: string;
+  authorId?: string;
   targetRegion?: string;
   targetRole?: 'all' | 'admin' | 'reviewer';
   date: string;
   timestamp?: any;
+  isPinned?: boolean;
+  status?: 'published' | 'draft';
+  expiresAt?: string;
+  ctaLabel?: string;
+  ctaHref?: string;
+  updatedAt?: string;
 }
 
 export interface UserProfile {
@@ -159,6 +168,8 @@ export interface UserProfile {
   cluster?: string;
   profilePhoto?: string;
   lastAnnouncementReadAt?: string;
+  readAnnouncementIds?: string[];
+  dismissedAnnouncementIds?: string[];
   lastMessageReadAt?: string;
   lastCallsViewedAt?: string;
   updatedAt?: string;
@@ -167,23 +178,69 @@ export interface UserProfile {
   lastSeenAt?: string;
   twoFactorEnabled?: boolean;
   twoFactorSecret?: string;
+  isSuspended?: boolean;
+  suspendedReason?: string;
+  suspendedAt?: string;
+  suspendedUntil?: string;
+  suspendedBy?: string;
 }
+
+export type LogoShape = 'rounded' | 'square' | 'circle';
+export type NavStyle = 'floating-glass' | 'clay-3d' | 'docked-bar' | 'minimal-line';
+export type TabBarStyle = 'clay-3d' | 'glass-pill' | 'underline' | 'segmented-solid';
+export type MobileDockStyle = 'clay-dock' | 'floating-pill' | 'edge-bar';
+export type ToastStyle = 'striped-bar' | 'frosted-glass' | 'solid-banner' | 'minimal-clean';
+export type ToastPosition = 'bottom-right' | 'top-right' | 'top-center' | 'bottom-center';
+export type ThemePresetId = 'fayda-navy' | 'emerald-civic' | 'royal-indigo' | 'amber-sovereign' | 'crimson-bureau' | 'custom';
+export type SurfaceStyle = 'glass' | 'clay' | 'flat';
+export type BorderRadiusScale = 'sharp' | 'balanced' | 'rounded' | 'pill';
+export type UiDensity = 'comfortable' | 'compact';
+export type AnnouncementTone = 'info' | 'success' | 'warning' | 'urgent';
 
 export interface SystemSettings {
   id: string;
   bureauName: string;
+  bureauTagline?: string;
   logoUrl: string;
+  logoShape?: LogoShape;
   contactEmail?: string;
   contactPhone?: string;
   officeAddress?: string;
   operationalHours?: string;
   systemProtocol?: string;
   maintenanceMode?: boolean;
+  maintenanceTitle?: string;
+  maintenanceMessage?: string;
+  maintenanceEndTime?: string;
+  maintenanceAutoDisable?: boolean;
+  maintenanceAllowStatusCheck?: boolean;
+  maintenanceAllowedEmails?: string[];
   publicLookupEnabled?: boolean;
   primaryLanguage?: string;
   dateFormat?: string;
   institutionTargets?: Record<string, number>;
   slaTargetPct?: number;
+  // Navigation & Tabs
+  navStyle?: NavStyle;
+  tabBarStyle?: TabBarStyle;
+  mobileDockStyle?: MobileDockStyle;
+  // Notification Toasts
+  toastStyle?: ToastStyle;
+  toastPosition?: ToastPosition;
+  toastDurationMs?: number;
+  toastShowProgress?: boolean;
+  // Global Theme & Surfaces
+  themePreset?: ThemePresetId;
+  primaryColorHex?: string;
+  accentColorHex?: string;
+  surfaceStyle?: SurfaceStyle;
+  borderRadius?: BorderRadiusScale;
+  uiDensity?: UiDensity;
+  // Global Announcement Ribbon
+  announcementEnabled?: boolean;
+  announcementText?: string;
+  announcementTone?: AnnouncementTone;
+  announcementDismissible?: boolean;
   updatedAt: any;
 }
 

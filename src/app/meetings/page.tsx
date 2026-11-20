@@ -93,7 +93,7 @@ import {
 } from '@/lib/types';
 import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/i18n/language-provider';
-import { cn } from '@/lib/utils';
+import { cn, safeFormatDate, safeTimeMs, stripUndefinedDeep } from '@/lib/utils';
 import { acquireDisplayMediaStream, compressImageFileForScreenShare } from '@/lib/screen-share';
 import { format } from 'date-fns';
 import * as XLSX from 'xlsx';
@@ -253,6 +253,7 @@ export default function MeetingsAndExamsPage() {
     useState<MeetingExamSubmission | null>(null);
   const [isSubmittingExam, setIsSubmittingExam] = useState(false);
   const [certificateSub, setCertificateSub] = useState<MeetingExamSubmission | null>(null);
+  const submitExamRef = useRef<() => Promise<void> | void>(() => {});
 
   const userProfileRef = useMemoFirebase(() => {
     if (!db || !user?.uid) return null;
@@ -281,8 +282,8 @@ export default function MeetingsAndExamsPage() {
     return rawConversations
       .filter((c) => Boolean(c.isMeetingRoom && c.meetingData))
       .sort((a, b) => {
-        const timeA = new Date(a.meetingData?.createdAt || 0).getTime();
-        const timeB = new Date(b.meetingData?.createdAt || 0).getTime();
+        const timeA = safeTimeMs(a.meetingData?.createdAt);
+        const timeB = safeTimeMs(b.meetingData?.createdAt);
         return timeB - timeA;
       });
   }, [rawConversations]);
@@ -299,7 +300,7 @@ export default function MeetingsAndExamsPage() {
     return rawMessages
       .filter((m) => Boolean(m.isExamSubmission && m.examSubmission))
       .map((m) => m.examSubmission!)
-      .sort((a, b) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+      .sort((a, b) => safeTimeMs(b.submittedAt) - safeTimeMs(a.submittedAt));
   }, [rawMessages]);
 
   // Active live meeting object
@@ -322,7 +323,7 @@ export default function MeetingsAndExamsPage() {
       setMeetingElapsedSec(0);
       return;
     }
-    const startMs = new Date(activeMeeting.startedAt || activeMeeting.createdAt).getTime();
+    const startMs = safeTimeMs(activeMeeting.startedAt || activeMeeting.createdAt) || Date.now();
     const tick = () => {
       setMeetingElapsedSec(Math.max(0, Math.floor((Date.now() - startMs) / 1000)));
     };
@@ -338,6 +339,9 @@ export default function MeetingsAndExamsPage() {
       setExamRemainingSec((prev) => {
         if (prev <= 1) {
           clearInterval(interval);
+          setTimeout(() => {
+            void submitExamRef.current();
+          }, 0);
           return 0;
         }
         return prev - 1;
@@ -622,7 +626,7 @@ export default function MeetingsAndExamsPage() {
         joinedAt: nowIso,
       };
 
-      const meetingPayload: MeetingSession = {
+      const meetingPayload: MeetingSession = stripUndefinedDeep({
         id: convRef.id,
         title: title.trim(),
         agenda:
@@ -633,7 +637,7 @@ export default function MeetingsAndExamsPage() {
         hostId: user.uid,
         hostName,
         scheduledFor: nowIso,
-        startedAt: startImmediately ? nowIso : undefined,
+        ...(startImmediately ? { startedAt: nowIso } : {}),
         activeParticipantIds: startImmediately ? [user.uid] : [],
         attendeeIds: [user.uid],
         participants: startImmediately ? { [user.uid]: initialParticipant } : {},
@@ -645,7 +649,7 @@ export default function MeetingsAndExamsPage() {
         examDurationMinutes: Math.max(1, parseInt(examDurationMinutes || '10', 10) || 10),
         questions: hasExam ? questions : [],
         createdAt: nowIso,
-      };
+      });
 
       await setDocumentNonBlocking(
         convRef,
@@ -707,14 +711,14 @@ export default function MeetingsAndExamsPage() {
     };
 
     updateDocumentNonBlocking(doc(db, 'conversations', conv.id), {
-      meetingData: {
+      meetingData: stripUndefinedDeep({
         ...m,
         status: 'live',
         startedAt: m.startedAt || nowIso,
         activeParticipantIds: nextActive,
         attendeeIds: nextAttendees,
         participants: nextParticipants,
-      },
+      }),
     });
 
     setIsMuted(false);
@@ -743,7 +747,7 @@ export default function MeetingsAndExamsPage() {
     };
 
     updateDocumentNonBlocking(doc(db, 'conversations', activeMeetingConv.id), {
-      meetingData: {
+      meetingData: stripUndefinedDeep({
         ...activeMeeting,
         ...(extraMeetingUpdates || {}),
         participants: {
@@ -753,7 +757,7 @@ export default function MeetingsAndExamsPage() {
             ...updates,
           },
         },
-      },
+      }),
     });
   };
 
@@ -805,9 +809,9 @@ export default function MeetingsAndExamsPage() {
       { isScreenSharing: false },
       {
         screenSharerId:
-          activeMeeting.screenSharerId === user?.uid ? '' : activeMeeting.screenSharerId,
+          activeMeeting.screenSharerId === user?.uid ? '' : activeMeeting.screenSharerId || '',
         screenSharerName:
-          activeMeeting.screenSharerId === user?.uid ? '' : activeMeeting.screenSharerName,
+          activeMeeting.screenSharerId === user?.uid ? '' : activeMeeting.screenSharerName || '',
         sharedScreenImage:
           activeMeeting.screenSharerId === user?.uid ? '' : activeMeeting.sharedScreenImage || '',
         sharedScreenLabel:
@@ -1037,14 +1041,14 @@ export default function MeetingsAndExamsPage() {
     pdf.setTextColor(100, 116, 139);
     pdf.text(`Certificate Serial: ${certSerial}`, 30, 175);
     pdf.text(
-      `Issued Date: ${format(new Date(sub.submittedAt), 'MMMM dd, yyyy HH:mm')}`,
+      `Issued Date: ${safeFormatDate(sub.submittedAt, 'MMMM dd, yyyy HH:mm')}`,
       148.5,
       175,
       { align: 'center' }
     );
     pdf.text('Status: VERIFIED PASS', 265, 175, { align: 'right' });
 
-    pdf.save(`Fayda_Certificate_${sub.officerName.replace(/\s+/g, '_')}.pdf`);
+    pdf.save(`Fayda_Certificate_${(sub.officerName || 'Official').replace(/\s+/g, '_')}.pdf`);
     toast({
       title: 'Certificate Downloaded',
       description: `Official PDF certificate generated for ${sub.officerName}.`,
@@ -1059,19 +1063,19 @@ export default function MeetingsAndExamsPage() {
     delete nextParticipants[user.uid];
 
     updateDocumentNonBlocking(doc(db, 'conversations', activeMeetingConv.id), {
-      meetingData: {
+      meetingData: stripUndefinedDeep({
         ...activeMeeting,
         activeParticipantIds: remaining,
         participants: nextParticipants,
         screenSharerId:
-          activeMeeting.screenSharerId === user.uid ? '' : activeMeeting.screenSharerId,
+          activeMeeting.screenSharerId === user.uid ? '' : activeMeeting.screenSharerId || '',
         screenSharerName:
-          activeMeeting.screenSharerId === user.uid ? '' : activeMeeting.screenSharerName,
+          activeMeeting.screenSharerId === user.uid ? '' : activeMeeting.screenSharerName || '',
         sharedScreenImage:
           activeMeeting.screenSharerId === user.uid ? '' : activeMeeting.sharedScreenImage || '',
         sharedScreenLabel:
           activeMeeting.screenSharerId === user.uid ? '' : activeMeeting.sharedScreenLabel || '',
-      },
+      }),
     });
     setActiveMeetingConvId(null);
   };
@@ -1080,7 +1084,7 @@ export default function MeetingsAndExamsPage() {
     if (!db || !conv.meetingData) return;
     stopMeetingMedia();
     const m = conv.meetingData;
-    const updatedMeeting: MeetingSession = {
+    const updatedMeeting: MeetingSession = stripUndefinedDeep({
       ...m,
       status: 'ended',
       endedAt: new Date().toISOString(),
@@ -1090,7 +1094,7 @@ export default function MeetingsAndExamsPage() {
       sharedScreenImage: '',
       sharedScreenLabel: '',
       examUnlocked: true,
-    };
+    });
 
     updateDocumentNonBlocking(doc(db, 'conversations', conv.id), {
       meetingData: updatedMeeting,
@@ -1099,7 +1103,7 @@ export default function MeetingsAndExamsPage() {
     });
 
     setActiveMeetingConvId(null);
-    if (updatedMeeting.hasExam && updatedMeeting.questions.length > 0) {
+    if (updatedMeeting.hasExam && (updatedMeeting.questions || []).length > 0) {
       openExamPortal(updatedMeeting);
     }
     toast({
@@ -1136,7 +1140,7 @@ export default function MeetingsAndExamsPage() {
 
   // Submit Post-Meeting Exam with Exact 2-Decimal Calculation
   const handleSubmitExam = async () => {
-    if (!db || !user || !examMeeting) return;
+    if (!db || !user || !examMeeting || isSubmittingExam || latestSubmissionResult) return;
     setIsSubmittingExam(true);
 
     try {
@@ -1146,8 +1150,9 @@ export default function MeetingsAndExamsPage() {
       let earnedPoints = 0;
       let totalPoints = 0;
       const answerArray: number[] = [];
+      const examQuestions = examMeeting.questions || [];
 
-      examMeeting.questions.forEach((q, idx) => {
+      examQuestions.forEach((q, idx) => {
         const pts = Number(q.points || 25);
         totalPoints += pts;
         const chosen = selectedAnswers[idx] ?? -1;
@@ -1161,7 +1166,7 @@ export default function MeetingsAndExamsPage() {
       const exactScorePct =
         totalPoints > 0
           ? Number(((earnedPoints / totalPoints) * 100).toFixed(2))
-          : calcExactRate(correctCount, examMeeting.questions.length);
+          : calcExactRate(correctCount, examQuestions.length);
 
       const passed = exactScorePct >= (examMeeting.passingScorePct || 80);
       const submissionId = `exam_${examMeeting.id}_${user.uid}_${Date.now()}`;
@@ -1175,7 +1180,7 @@ export default function MeetingsAndExamsPage() {
         officerEmail: user.email || '',
         answers: answerArray,
         correctCount,
-        totalQuestions: examMeeting.questions.length,
+        totalQuestions: examQuestions.length,
         earnedPoints,
         totalPoints,
         exactScorePct,
@@ -1188,7 +1193,7 @@ export default function MeetingsAndExamsPage() {
         msgRef,
         {
           conversationId: examMeeting.id,
-          text: `🎓 ${officerName} completed the Post-Meeting Exam for "${examMeeting.title}" • Score: ${exactScorePct}% (${correctCount}/${examMeeting.questions.length}) • ${
+          text: `🎓 ${officerName} completed the Post-Meeting Exam for "${examMeeting.title}" • Score: ${exactScorePct}% (${correctCount}/${examQuestions.length}) • ${
             passed ? 'PASSED' : 'RETAKE NEEDED'
           }`,
           senderId: user.uid,
@@ -1205,12 +1210,13 @@ export default function MeetingsAndExamsPage() {
       setLatestSubmissionResult(submission);
       toast({
         title: passed ? 'Assessment Passed!' : 'Assessment Submitted',
-        description: `Exact Score: ${exactScorePct}% (${correctCount}/${examMeeting.questions.length} correct).`,
+        description: `Exact Score: ${exactScorePct}% (${correctCount}/${examQuestions.length} correct).`,
       });
     } finally {
       setIsSubmittingExam(false);
     }
   };
+  submitExamRef.current = handleSubmitExam;
 
   // Question Builder Helpers
   const handleAddQuestion = () => {
@@ -1266,7 +1272,7 @@ export default function MeetingsAndExamsPage() {
       'Earned Points': `${s.earnedPoints} / ${s.totalPoints}`,
       'Exact Score (%)': `${s.exactScorePct}%`,
       Status: s.passed ? 'PASSED' : 'FAILED',
-      'Submitted At': format(new Date(s.submittedAt), 'yyyy-MM-dd HH:mm'),
+      'Submitted At': safeFormatDate(s.submittedAt, 'yyyy-MM-dd HH:mm'),
     }));
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
@@ -1304,7 +1310,7 @@ export default function MeetingsAndExamsPage() {
       `${s.correctCount} / ${s.totalQuestions}`,
       `${s.exactScorePct}%`,
       s.passed ? 'PASSED' : 'FAILED',
-      format(new Date(s.submittedAt), 'MMM dd, yyyy HH:mm'),
+      safeFormatDate(s.submittedAt, 'MMM dd, yyyy HH:mm'),
     ]);
 
     autoTable(pdf, {
@@ -2607,6 +2613,7 @@ export default function MeetingsAndExamsPage() {
                       onClick={() => {
                         setSelectedAnswers({});
                         setLatestSubmissionResult(null);
+                        setExamRemainingSec((examMeeting.examDurationMinutes || 10) * 60);
                       }}
                       className="rounded-xl text-xs font-bold"
                     >

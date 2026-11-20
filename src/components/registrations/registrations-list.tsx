@@ -70,7 +70,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { RegistrationFormModal } from './registration-form-modal';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestore, useUser, useDoc, useMemoFirebase } from '@/firebase';
-import { doc, writeBatch } from 'firebase/firestore';
+import { doc } from 'firebase/firestore';
 import {
   deleteDocumentNonBlocking,
   updateDocumentNonBlocking,
@@ -95,7 +95,7 @@ import {
 } from '@/components/ui/dialog';
 import { Checkbox } from '@/components/ui/checkbox';
 import { logAuditAction } from '@/lib/audit';
-import { cn } from '@/lib/utils';
+import { cn, safeParseDate, safeFormatDate, safeTimeMs, commitBatchOperations } from '@/lib/utils';
 
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
@@ -300,8 +300,8 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
       const q = search.toLowerCase().trim();
       const matchesSearch =
         !q ||
-        reg.applicantName.toLowerCase().includes(q) ||
-        reg.id.toLowerCase().includes(q) ||
+        (reg.applicantName || '').toLowerCase().includes(q) ||
+        (reg.id || '').toLowerCase().includes(q) ||
         (reg.phone || '').toLowerCase().includes(q) ||
         (reg.location || '').toLowerCase().includes(q) ||
         (reg.rejectionReason || '').toLowerCase().includes(q) ||
@@ -319,13 +319,15 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
 
       let matchesDate = true;
       if (startDate || endDate) {
-        try {
-          const regDate = new Date(reg.submissionDate);
-          const start = startDate ? startOfDay(new Date(startDate)) : new Date(0);
-          const end = endDate ? endOfDay(new Date(endDate)) : new Date(8640000000000000);
-          matchesDate = isWithinInterval(regDate, { start, end });
-        } catch {
-          matchesDate = true;
+        const regDate = safeParseDate(reg.submissionDate);
+        const startParsed = startDate ? safeParseDate(startDate) : new Date(0);
+        const endParsed = endDate ? safeParseDate(endDate) : new Date(8640000000000000);
+        if (regDate && startParsed && endParsed) {
+          const start = startDate ? startOfDay(startParsed) : startParsed;
+          const end = endDate ? endOfDay(endParsed) : endParsed;
+          matchesDate = start <= end ? isWithinInterval(regDate, { start, end }) : false;
+        } else {
+          matchesDate = !regDate ? false : true;
         }
       }
 
@@ -374,8 +376,8 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
 
     const sorted = [...filteredRegistrations].sort((a, b) => {
       if (sortConfig.key === 'submissionDate') {
-        const timeA = new Date(a.submissionDate).getTime();
-        const timeB = new Date(b.submissionDate).getTime();
+        const timeA = safeTimeMs(a.submissionDate);
+        const timeB = safeTimeMs(b.submissionDate);
         return sortConfig.direction === 'asc' ? timeA - timeB : timeB - timeA;
       }
       if (sortConfig.key === 'institutionName') {
@@ -500,18 +502,18 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
     newStatus: RegistrationStatus,
     reasonText?: string
   ) => {
-    if (!db || selectedIds.size === 0 || !user || !profile) return;
+    if (!db || selectedIds.size === 0 || !user) return;
 
     setIsBulkProcessing(true);
-    const batch = writeBatch(db);
     const count = selectedIds.size;
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
     const updatedAt = new Date().toISOString();
     const resolvedReason =
       newStatus === 'Rejected' || newStatus === 'Failed'
         ? (reasonText || '').trim() || `Bulk marked as ${newStatus}`
         : '';
 
-    selectedIds.forEach((id) => {
+    const ops = Array.from(selectedIds).map((id) => (batch: import('firebase/firestore').WriteBatch) => {
       batch.update(doc(db, 'registrations', id), {
         status: newStatus,
         rejectionReason: resolvedReason,
@@ -520,12 +522,12 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
     });
 
     try {
-      await batch.commit();
+      await commitBatchOperations(db, ops);
 
       logAuditAction(
         db,
         user,
-        profile.fullName,
+        actorName,
         'STATUS_UPDATE',
         'bulk_operation',
         `Bulk Triage: Updated ${count} records to ${newStatus}${
@@ -574,23 +576,22 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
   };
 
   const handleBulkDelete = async () => {
-    if (!db || selectedIds.size === 0 || !user || !profile) return;
+    if (!db || selectedIds.size === 0 || !user) return;
 
     setIsBulkProcessing(true);
-    const batch = writeBatch(db);
     const count = selectedIds.size;
-
-    selectedIds.forEach((id) => {
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
+    const ops = Array.from(selectedIds).map((id) => (batch: import('firebase/firestore').WriteBatch) => {
       batch.delete(doc(db, 'registrations', id));
     });
 
     try {
-      await batch.commit();
+      await commitBatchOperations(db, ops);
 
       logAuditAction(
         db,
         user,
-        profile.fullName,
+        actorName,
         'RECORD_DELETED',
         'bulk_operation',
         `Bulk Registry Purge: Permanently removed ${count} records.`
@@ -685,9 +686,7 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
       'Registration ID (29-Digit)': reg.id,
       'Applicant Name': reg.applicantName,
       'Origin / Institution': getInstitutionLabel(reg) || t.registrationsList.individualBadge,
-      'Submission Date': reg.submissionDate
-        ? format(new Date(reg.submissionDate), 'yyyy-MM-dd HH:mm')
-        : 'N/A',
+      'Submission Date': safeFormatDate(reg.submissionDate, 'yyyy-MM-dd HH:mm', 'N/A'),
       Status: reg.status === 'Pending Review' ? 'Processing' : reg.status,
       'Rejection / Failure Reason': reg.rejectionReason || 'N/A',
       Phone: reg.phone,
@@ -728,7 +727,7 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
       reg.id,
       reg.applicantName,
       getInstitutionLabel(reg) || 'Individual',
-      format(new Date(reg.submissionDate), 'yyyy-MM-dd'),
+      safeFormatDate(reg.submissionDate, 'yyyy-MM-dd', 'N/A'),
       reg.phone,
       reg.status === 'Pending Review' ? 'Processing' : reg.status,
       reg.rejectionReason || '-',
@@ -1294,7 +1293,7 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                                 className="inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors whitespace-nowrap group/rid cursor-pointer"
                               >
                                 <FileDigit className="h-3.5 w-3.5 text-slate-400 group-hover/rid:text-blue-600 dark:group-hover/rid:text-blue-400 shrink-0 transition-colors" />
-                                <span>{reg.id.substring(0, 15)}...</span>
+                                <span>{(reg.id || '').substring(0, 15)}...</span>
                                 {copiedId === reg.id ? (
                                   <Check className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
                                 ) : (
@@ -1559,14 +1558,14 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
               type="button"
               variant="outline"
               onClick={() => setPendingStatusAction(null)}
-              className="rounded-xl text-xs font-bold"
+              className="w-full sm:w-auto rounded-xl text-xs font-bold"
             >
               {t.common.cancel}
             </Button>
             <Button
               type="button"
               onClick={handleConfirmReasonModal}
-              className="rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase tracking-wider"
+              className="w-full sm:w-auto rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black uppercase tracking-wider"
             >
               {t.registrationsList.confirmStatusBtn.replace(
                 '{status}',
@@ -1582,47 +1581,49 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
         open={!!viewingRegistration}
         onOpenChange={(open) => !open && setViewingRegistration(null)}
       >
-        <DialogContent className="w-[calc(100%-2rem)] sm:max-w-[650px] p-0 overflow-hidden rounded-[32px] border-none shadow-2xl bg-popover max-h-[90vh] overflow-y-auto">
-          <DialogHeader className="p-6 sm:p-8 border-b border-border bg-muted/30">
-            <div className="flex items-center justify-between w-full">
-              <div className="flex items-center gap-4">
-                <div className="p-3 bg-primary/10 rounded-2xl hidden sm:block">
-                  <ShieldCheck className="h-6 w-6 text-primary" />
+        <DialogContent className="w-[calc(100vw-1.5rem)] sm:max-w-[650px] p-0 rounded-[24px] sm:rounded-[32px] border-none shadow-2xl bg-popover">
+          <DialogHeader className="p-4 sm:p-6 border-b border-border bg-muted/30 text-left">
+            <div className="flex flex-wrap items-start sm:items-center justify-between gap-2 w-full pr-8">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
+                <div className="p-2.5 bg-primary/10 rounded-2xl hidden sm:flex shrink-0">
+                  <ShieldCheck className="h-5 w-5 text-primary" />
                 </div>
-                <div>
-                  <DialogTitle className="text-lg sm:text-xl font-black text-foreground uppercase tracking-tighter leading-none mb-1">
+                <div className="min-w-0 text-left">
+                  <DialogTitle className="text-base sm:text-xl font-black text-foreground uppercase tracking-tight leading-tight mb-0.5 break-words">
                     {t.registrationsList.docArchiveTitle}
                   </DialogTitle>
-                  <DialogDescription className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
+                  <DialogDescription className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest break-words">
                     {t.registrationsList.docArchiveSubtitle}
                   </DialogDescription>
                 </div>
               </div>
-              <StatusBadge status={viewingRegistration?.status || 'Processing'} />
+              <div className="shrink-0">
+                <StatusBadge status={viewingRegistration?.status || 'Processing'} />
+              </div>
             </div>
           </DialogHeader>
 
-          <div className="p-6 sm:p-8 space-y-8 sm:space-y-10 bg-card relative overflow-hidden">
+          <div className="p-4 sm:p-6 space-y-5 sm:space-y-6 bg-card relative overflow-hidden min-w-0">
             {(viewingRegistration?.status === 'Rejected' ||
               viewingRegistration?.status === 'Failed') &&
               viewingRegistration.rejectionReason && (
-                <div className="p-5 bg-rose-500/5 border border-rose-500/10 rounded-2xl relative z-10">
-                  <div className="flex items-center gap-2 mb-2">
-                    <ShieldAlert className="h-4 w-4 text-rose-500" />
-                    <p className="text-[10px] font-black uppercase text-rose-600 tracking-widest">
+                <div className="p-4 bg-rose-500/5 border border-rose-500/10 rounded-2xl relative z-10 min-w-0">
+                  <div className="flex items-center gap-2 mb-1.5">
+                    <ShieldAlert className="h-4 w-4 text-rose-500 shrink-0" />
+                    <p className="text-[10px] font-black uppercase text-rose-600 tracking-widest break-words">
                       {t.registrationsList.protocolReasonTitle.replace(
                         '{status}',
                         t.common.status[viewingRegistration.status]
                       )}
                     </p>
                   </div>
-                  <p className="text-sm font-bold text-rose-700 leading-tight">
+                  <p className="text-xs sm:text-sm font-bold text-rose-700 leading-snug break-words">
                     {t.registrationsList.detailPrefix.replace('{reason}', viewingRegistration.rejectionReason)}
                   </p>
                 </div>
               )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-6 sm:gap-10 relative z-10">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6 relative z-10 min-w-0">
               <DetailItem
                 label={t.registrationsList.detailApplicant}
                 value={viewingRegistration?.applicantName}
@@ -1660,24 +1661,24 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
               )}
             </div>
 
-            <div className="space-y-6 relative z-10">
-              <div className="space-y-2">
+            <div className="space-y-4 sm:space-y-5 relative z-10 min-w-0">
+              <div className="space-y-2 min-w-0">
                 <p className="text-[10px] font-black text-muted-foreground uppercase tracking-widest flex items-center gap-2">
-                  <RefreshCcw className="h-3 w-3" /> {t.registrationsList.auditLogRemarksLabel}
+                  <RefreshCcw className="h-3 w-3 shrink-0" /> {t.registrationsList.auditLogRemarksLabel}
                 </p>
-                <div className="p-5 sm:p-6 bg-muted/40 rounded-[24px] sm:rounded-[28px] border border-border/50">
-                  <p className="text-sm text-foreground leading-relaxed italic font-medium">
+                <div className="p-4 sm:p-5 bg-muted/40 rounded-2xl sm:rounded-[24px] border border-border/50 min-w-0 overflow-hidden">
+                  <p className="text-xs sm:text-sm text-foreground leading-relaxed italic font-medium break-words">
                     &ldquo;{viewingRegistration?.remarks || t.registrationsList.noAnnotations}&rdquo;
                   </p>
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-primary/[0.02] border border-primary/5 rounded-2xl gap-4">
-                <div className="space-y-1">
+              <div className="flex items-center justify-between p-3.5 sm:p-4 bg-primary/[0.03] border border-primary/10 rounded-2xl gap-3 min-w-0">
+                <div className="space-y-1 min-w-0 flex-1">
                   <p className="text-[9px] font-black text-muted-foreground uppercase tracking-widest">
                     {t.registrationsList.fullProtocolIdLabel}
                   </p>
-                  <p className="text-[10px] sm:text-[11px] font-mono font-bold text-primary break-all">
+                  <p className="text-[11px] font-mono font-bold text-primary break-all leading-tight">
                     {viewingRegistration?.id}
                   </p>
                 </div>
@@ -1687,7 +1688,7 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                     viewingRegistration && handleCopyRid(viewingRegistration.id)
                   }
                   title={t.registrationTable.copyFullRidTooltip}
-                  className="h-10 w-10 rounded-xl bg-background border border-border flex items-center justify-center text-slate-500 hover:text-blue-600 hover:border-blue-500/40 shrink-0 self-end sm:self-auto transition-colors"
+                  className="h-9 w-9 sm:h-10 sm:w-10 rounded-xl bg-background border border-border flex items-center justify-center text-slate-500 hover:text-blue-600 hover:border-blue-500/40 shrink-0 transition-colors"
                 >
                   {viewingRegistration && copiedId === viewingRegistration.id ? (
                     <Check className="h-4 w-4 text-emerald-500" />
@@ -1699,10 +1700,10 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
 
               {/* Step 3: Rapid Triage Action Bar inside Forensic Detail Dialog */}
               {viewingRegistration && (
-                <div className="p-4 rounded-2xl bg-muted/30 border border-border/60 space-y-3">
-                  <div className="flex items-center justify-between">
+                <div className="p-3.5 sm:p-4 rounded-2xl bg-muted/30 border border-border/60 space-y-3 min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-1">
                     <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground flex items-center gap-1.5">
-                      <Keyboard className="h-3.5 w-3.5 text-primary" /> {t.registrationsList.rapidTriageTitle}
+                      <Keyboard className="h-3.5 w-3.5 text-primary shrink-0" /> {t.registrationsList.rapidTriageTitle}
                     </span>
                     <span className="text-[9px] font-bold text-muted-foreground">
                       {t.registrationsList.instantStatusLabel}
@@ -1718,9 +1719,9 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                         setViewingRegistration({ ...rec, status: 'Processed' });
                         handleRowStatusSelect(rec, 'Processed');
                       }}
-                      className="h-9 text-[10px] font-black uppercase tracking-wider border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
+                      className="h-9 px-2 min-w-0 text-[10px] font-black uppercase tracking-wider border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
                     >
-                      <CheckCircle2 className="mr-1 h-3.5 w-3.5" /> {t.common.status.Processed}
+                      <CheckCircle2 className="mr-1 h-3.5 w-3.5 shrink-0" /> <span className="truncate">{t.common.status.Processed}</span>
                     </Button>
                     <Button
                       type="button"
@@ -1731,9 +1732,9 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                         setViewingRegistration({ ...rec, status: 'Processing' });
                         handleRowStatusSelect(rec, 'Processing');
                       }}
-                      className="h-9 text-[10px] font-black uppercase tracking-wider border-amber-500/30 text-amber-600 hover:bg-amber-500/10"
+                      className="h-9 px-2 min-w-0 text-[10px] font-black uppercase tracking-wider border-amber-500/30 text-amber-600 hover:bg-amber-500/10"
                     >
-                      <RefreshCcw className="mr-1 h-3.5 w-3.5" /> {t.common.status.Processing}
+                      <RefreshCcw className="mr-1 h-3.5 w-3.5 shrink-0" /> <span className="truncate">{t.common.status.Processing}</span>
                     </Button>
                     <Button
                       type="button"
@@ -1744,9 +1745,9 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                         setViewingRegistration(null);
                         handleRowStatusSelect(rec, 'Rejected');
                       }}
-                      className="h-9 text-[10px] font-black uppercase tracking-wider border-rose-500/30 text-rose-600 hover:bg-rose-500/10"
+                      className="h-9 px-2 min-w-0 text-[10px] font-black uppercase tracking-wider border-rose-500/30 text-rose-600 hover:bg-rose-500/10"
                     >
-                      <ShieldAlert className="mr-1 h-3.5 w-3.5" /> {t.common.status.Rejected}
+                      <ShieldAlert className="mr-1 h-3.5 w-3.5 shrink-0" /> <span className="truncate">{t.common.status.Rejected}</span>
                     </Button>
                     <Button
                       type="button"
@@ -1757,16 +1758,16 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                         setViewingRegistration(null);
                         handleRowStatusSelect(rec, 'Failed');
                       }}
-                      className="h-9 text-[10px] font-black uppercase tracking-wider border-slate-500/30 text-slate-600 hover:bg-slate-500/10"
+                      className="h-9 px-2 min-w-0 text-[10px] font-black uppercase tracking-wider border-slate-500/30 text-slate-600 hover:bg-slate-500/10"
                     >
-                      <AlertCircle className="mr-1 h-3.5 w-3.5" /> {t.common.status.Failed}
+                      <AlertCircle className="mr-1 h-3.5 w-3.5 shrink-0" /> <span className="truncate">{t.common.status.Failed}</span>
                     </Button>
                   </div>
                 </div>
               )}
             </div>
           </div>
-          <div className="p-4 border-t border-border bg-muted/30 flex justify-between items-center gap-3">
+          <div className="p-4 border-t border-border bg-muted/30 flex flex-col sm:flex-row sm:justify-between items-stretch sm:items-center gap-2.5 min-w-0">
             {viewingRegistration && (
               <Button
                 type="button"
@@ -1776,15 +1777,15 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                   setViewingRegistration(null);
                   router.push(`/status-check?id=${encodeURIComponent(id)}`);
                 }}
-                className="h-11 px-5 rounded-xl font-black text-[10px] uppercase tracking-widest"
+                className="w-full sm:w-auto h-10 sm:h-11 px-4 sm:px-5 rounded-xl font-black text-[10px] uppercase tracking-widest min-w-0"
               >
-                <ShieldCheck className="mr-1.5 h-4 w-4 text-emerald-600" />{' '}
-                {t.registrationsList.verifyInStatusCheckTooltip}
+                <ShieldCheck className="mr-1.5 h-4 w-4 text-emerald-600 shrink-0" />{' '}
+                <span className="truncate">{t.registrationsList.verifyInStatusCheckTooltip}</span>
               </Button>
             )}
             <Button
               onClick={() => setViewingRegistration(null)}
-              className="w-full sm:w-auto h-11 px-8 rounded-xl font-black text-[10px] uppercase tracking-widest"
+              className="w-full sm:w-auto h-10 sm:h-11 px-6 sm:px-8 rounded-xl font-black text-[10px] uppercase tracking-widest shrink-0"
             >
               {t.registrationsList.closeRecordBtn}
             </Button>
@@ -1794,24 +1795,24 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
 
       {/* Step 3: 29-Digit RID Slip & Camera Scanner Modal */}
       <Dialog open={isRidScannerOpen} onOpenChange={setIsRidScannerOpen}>
-        <DialogContent className="sm:max-w-[520px] rounded-[28px]">
-          <DialogHeader>
-            <DialogTitle className="text-lg font-black uppercase tracking-tight flex items-center gap-2">
-              <ScanLine className="h-5 w-5 text-primary" />
-              {t.registrationsList.scannerModalTitle}
+        <DialogContent className="sm:max-w-[520px] rounded-2xl sm:rounded-[28px]">
+          <DialogHeader className="pr-6 text-left">
+            <DialogTitle className="text-base sm:text-lg font-black uppercase tracking-tight flex items-center gap-2">
+              <ScanLine className="h-5 w-5 text-primary shrink-0" />
+              <span className="break-words">{t.registrationsList.scannerModalTitle}</span>
             </DialogTitle>
-            <DialogDescription className="text-xs">
+            <DialogDescription className="text-xs break-words">
               {t.registrationsList.scannerModalDesc}
             </DialogDescription>
           </DialogHeader>
 
-          <div className="space-y-4 py-2">
-            <div className="flex items-center justify-between gap-2 p-3 rounded-2xl bg-muted/40 border border-border">
-              <div className="space-y-0.5">
+          <div className="space-y-4 py-2 min-w-0">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-2xl bg-muted/40 border border-border">
+              <div className="space-y-0.5 min-w-0">
                 <p className="text-xs font-bold text-foreground">
                   {t.registrationsList.cameraViewfinderTitle}
                 </p>
-                <p className="text-[10px] text-muted-foreground">
+                <p className="text-[10px] text-muted-foreground break-words">
                   {t.registrationsList.cameraViewfinderDesc}
                 </p>
               </div>
@@ -1820,9 +1821,9 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                 size="sm"
                 variant={isCameraScanning ? 'destructive' : 'outline'}
                 onClick={isCameraScanning ? stopScannerCamera : startScannerCamera}
-                className="h-9 rounded-xl text-xs font-bold"
+                className="w-full sm:w-auto h-9 rounded-xl text-xs font-bold shrink-0"
               >
-                <Camera className="mr-1.5 h-3.5 w-3.5" />
+                <Camera className="mr-1.5 h-3.5 w-3.5 shrink-0" />
                 {isCameraScanning
                   ? t.registrationsList.stopCameraBtn
                   : t.registrationsList.startCameraBtn}
@@ -1871,13 +1872,13 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                     return (
                       <div
                         key={rid}
-                        className="flex items-center justify-between gap-2 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30"
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30"
                       >
                         <div className="min-w-0">
-                          <p className="text-xs font-mono font-bold text-foreground truncate">
+                          <p className="text-xs font-mono font-bold text-foreground break-all">
                             {rid}
                           </p>
-                          <p className="text-[10px] font-semibold text-muted-foreground">
+                          <p className="text-[10px] font-semibold text-muted-foreground break-words">
                             {matchedRec
                               ? t.registrationsList.matchFoundDesc
                                   .replace('{name}', matchedRec.applicantName)
@@ -1889,7 +1890,7 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                           type="button"
                           size="sm"
                           onClick={() => handleApplyScannedRid(rid)}
-                          className="h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black uppercase tracking-wider shrink-0"
+                          className="w-full sm:w-auto h-8 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-black uppercase tracking-wider shrink-0"
                         >
                           {matchedRec
                             ? t.registrationsList.inspectRecordBtn
@@ -1917,7 +1918,7 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
               type="button"
               variant="outline"
               onClick={() => setIsRidScannerOpen(false)}
-              className="rounded-xl text-xs font-bold"
+              className="w-full sm:w-auto rounded-xl text-xs font-bold"
             >
               {t.registrationsList.closeScannerBtn}
             </Button>
@@ -1927,22 +1928,22 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
 
       {/* Single Purge Confirmation */}
       <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent className="rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0 overflow-hidden mx-4">
-          <div className="p-10 text-center space-y-6">
-            <div className="mx-auto bg-destructive/10 p-5 rounded-2xl w-fit">
+        <AlertDialogContent className="rounded-[24px] sm:rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0 overflow-hidden">
+          <div className="p-5 sm:p-8 text-center space-y-4 sm:space-y-5">
+            <div className="mx-auto bg-destructive/10 p-4 rounded-2xl w-fit">
               {isDeleting ? (
-                <Loader2 className="h-10 w-10 text-destructive animate-spin" />
+                <Loader2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive animate-spin" />
               ) : (
-                <Trash2 className="h-10 w-10 text-destructive" />
+                <Trash2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive" />
               )}
             </div>
             <div className="space-y-2">
-              <AlertDialogTitle className="text-2xl font-black text-foreground tracking-tighter uppercase leading-none">
+              <AlertDialogTitle className="text-xl sm:text-2xl font-black text-foreground tracking-tighter uppercase leading-none">
                 {isDeleting
                   ? t.registrationsList.singleDeleteDeletingTitle
                   : t.registrationsList.singleDeleteTitle}
               </AlertDialogTitle>
-              <AlertDialogDescription className="text-sm text-muted-foreground leading-relaxed font-medium">
+              <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground leading-relaxed font-medium">
                 {isDeleting
                   ? t.registrationsList.singleDeleteDeletingDesc.replace(
                       '{name}',
@@ -1955,14 +1956,14 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
               </AlertDialogDescription>
             </div>
           </div>
-          <AlertDialogFooter className="bg-muted/30 p-6 flex-col sm:flex-row gap-3">
+          <AlertDialogFooter className="bg-muted/30 p-4 sm:p-6 flex-col sm:flex-col gap-2.5">
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
                 confirmDelete();
               }}
               disabled={isDeleting}
-              className="w-full h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl shadow-destructive/10 transition-all active:scale-[0.98]"
+              className="w-full h-12 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest rounded-xl shadow-lg shadow-destructive/10 transition-all active:scale-[0.98]"
             >
               {isDeleting ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -1971,7 +1972,7 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
               )}
             </AlertDialogAction>
             {!isDeleting && (
-              <AlertDialogCancel className="w-full h-12 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
+              <AlertDialogCancel className="w-full h-11 rounded-xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
                 {t.registrationsList.abortProtocolBtn}
               </AlertDialogCancel>
             )}
@@ -1984,22 +1985,22 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
         open={isConfirmBulkDeleteDialogOpen}
         onOpenChange={setIsConfirmBulkDeleteDialogOpen}
       >
-        <AlertDialogContent className="rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0 overflow-hidden mx-4">
-          <div className="p-10 text-center space-y-6">
-            <div className="mx-auto bg-destructive/10 p-5 rounded-2xl w-fit">
+        <AlertDialogContent className="rounded-[24px] sm:rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0 overflow-hidden">
+          <div className="p-5 sm:p-8 text-center space-y-4 sm:space-y-5">
+            <div className="mx-auto bg-destructive/10 p-4 rounded-2xl w-fit">
               {isBulkProcessing ? (
-                <Loader2 className="h-10 w-10 text-destructive animate-spin" />
+                <Loader2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive animate-spin" />
               ) : (
-                <ShieldAlert className="h-10 w-10 text-destructive" />
+                <ShieldAlert className="h-8 w-8 sm:h-10 sm:w-10 text-destructive" />
               )}
             </div>
             <div className="space-y-2">
-              <AlertDialogTitle className="text-2xl font-black text-foreground tracking-tighter uppercase leading-none">
+              <AlertDialogTitle className="text-xl sm:text-2xl font-black text-foreground tracking-tighter uppercase leading-none">
                 {isBulkProcessing
                   ? t.registrationsList.bulkDeleteDeletingTitle
                   : t.registrationsList.bulkDeleteTitle}
               </AlertDialogTitle>
-              <AlertDialogDescription className="text-sm text-muted-foreground leading-relaxed font-medium">
+              <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground leading-relaxed font-medium">
                 {isBulkProcessing
                   ? t.registrationsList.bulkDeleteDeletingDesc
                   : t.registrationsList.bulkDeleteDesc.replace(
@@ -2009,14 +2010,14 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
               </AlertDialogDescription>
             </div>
           </div>
-          <AlertDialogFooter className="bg-muted/30 p-6 flex-col sm:flex-row gap-3">
+          <AlertDialogFooter className="bg-muted/30 p-4 sm:p-6 flex-col sm:flex-col gap-2.5">
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault();
                 handleBulkDelete();
               }}
               disabled={isBulkProcessing}
-              className="w-full h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl shadow-destructive/10 active:scale-[0.98] transition-all"
+              className="w-full h-12 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest rounded-xl shadow-lg shadow-destructive/10 active:scale-[0.98] transition-all"
             >
               {isBulkProcessing ? (
                 <Loader2 className="mr-2 h-4 w-4 animate-spin" />
@@ -2025,7 +2026,7 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
               )}
             </AlertDialogAction>
             {!isBulkProcessing && (
-              <AlertDialogCancel className="w-full h-12 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
+              <AlertDialogCancel className="w-full h-11 rounded-xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
                 {t.registrationsList.abortMassActionBtn}
               </AlertDialogCancel>
             )}
@@ -2140,11 +2141,11 @@ function PulseCard({
 
 function DetailItem({ label, value, icon: Icon }: any) {
   return (
-    <div className="space-y-1.5">
-      <p className="text-[10px] font-black text-muted-foreground uppercase tracking-[0.2em] flex items-center gap-2">
-        <Icon className="h-3 w-3 text-primary/40" /> {label}
+    <div className="space-y-1 min-w-0">
+      <p className="text-[10px] font-black text-muted-foreground uppercase tracking-[0.15em] flex items-center gap-1.5">
+        <Icon className="h-3 w-3 text-primary/40 shrink-0" /> <span className="truncate">{label}</span>
       </p>
-      <p className="text-sm font-black text-foreground leading-none">{value || '-'}</p>
+      <p className="text-sm font-black text-foreground leading-snug break-words">{value || '-'}</p>
     </div>
   );
 }

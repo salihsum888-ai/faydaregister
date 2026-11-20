@@ -7,16 +7,32 @@ import { X, Check } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
+import type { ToastPosition } from "@/lib/types"
+
 const ToastProvider = ToastPrimitives.Provider
+
+const VIEWPORT_POSITION_CLASSES: Record<ToastPosition, string> = {
+  "bottom-right":
+    "fixed top-3 inset-x-0 mx-auto sm:inset-x-auto sm:bottom-4 sm:right-4 sm:top-auto",
+  "top-right":
+    "fixed top-3 inset-x-0 mx-auto sm:inset-x-auto sm:top-4 sm:right-4 sm:bottom-auto",
+  "top-center":
+    "fixed top-3 inset-x-0 mx-auto sm:top-4 sm:bottom-auto",
+  "bottom-center":
+    "fixed bottom-24 inset-x-0 mx-auto sm:bottom-4 sm:top-auto",
+}
 
 const ToastViewport = React.forwardRef<
   React.ElementRef<typeof ToastPrimitives.Viewport>,
-  React.ComponentPropsWithoutRef<typeof ToastPrimitives.Viewport>
->(({ className, ...props }, ref) => (
+  React.ComponentPropsWithoutRef<typeof ToastPrimitives.Viewport> & {
+    position?: ToastPosition
+  }
+>(({ className, position = "bottom-right", ...props }, ref) => (
   <ToastPrimitives.Viewport
     ref={ref}
     className={cn(
-      "fixed top-4 right-4 z-[100] flex max-h-screen w-full flex-col gap-3 p-4 sm:bottom-4 sm:right-4 sm:top-auto md:max-w-[390px]",
+      "z-[100] flex max-h-screen w-[calc(100vw-1.5rem)] max-w-[390px] flex-col gap-3 p-0 sm:w-full md:max-w-[390px]",
+      VIEWPORT_POSITION_CLASSES[position] || VIEWPORT_POSITION_CLASSES["bottom-right"],
       className
     )}
     {...props}
@@ -50,27 +66,31 @@ export function getOptionAStripeStyle(variant?: ToastVariant | null): React.CSSP
     return {
       backgroundColor: "#E54D2E",
       backgroundImage:
-        "repeating-linear-gradient(-45deg, #D93D1E 0px, #D93D1E 4px, #F3684B 4px, #F3684B 8px)",
+        "linear-gradient(-45deg, rgba(255,255,255,0.22) 25%, transparent 25%, transparent 50%, rgba(255,255,255,0.22) 50%, rgba(255,255,255,0.22) 75%, transparent 75%, transparent)",
+      backgroundSize: "16px 16px",
     }
   }
   if (resolved === "warning") {
     return {
       backgroundColor: "#F59E0B",
       backgroundImage:
-        "repeating-linear-gradient(-45deg, #E58E00 0px, #E58E00 4px, #FBB43B 4px, #FBB43B 8px)",
+        "linear-gradient(-45deg, rgba(255,255,255,0.25) 25%, transparent 25%, transparent 50%, rgba(255,255,255,0.25) 50%, rgba(255,255,255,0.25) 75%, transparent 75%, transparent)",
+      backgroundSize: "16px 16px",
     }
   }
   if (resolved === "info") {
     return {
       backgroundColor: "#0066FF",
       backgroundImage:
-        "repeating-linear-gradient(-45deg, #0058DB 0px, #0058DB 4px, #2E85FF 4px, #2E85FF 8px)",
+        "linear-gradient(-45deg, rgba(255,255,255,0.22) 25%, transparent 25%, transparent 50%, rgba(255,255,255,0.22) 50%, rgba(255,255,255,0.22) 75%, transparent 75%, transparent)",
+      backgroundSize: "16px 16px",
     }
   }
   return {
     backgroundColor: "#2EB85C",
     backgroundImage:
-      "repeating-linear-gradient(-45deg, #25A24E 0px, #25A24E 4px, #44CC70 4px, #44CC70 8px)",
+      "linear-gradient(-45deg, rgba(255,255,255,0.22) 25%, transparent 25%, transparent 50%, rgba(255,255,255,0.22) 50%, rgba(255,255,255,0.22) 75%, transparent 75%, transparent)",
+    backgroundSize: "16px 16px",
   }
 }
 
@@ -130,41 +150,21 @@ export function ToastProgressBar({
   staticPercent?: number
 }) {
   const resolved = variant || "default"
-  const defaultPct =
-    resolved === "info"
-      ? 42
-      : resolved === "destructive"
-      ? 42
-      : resolved === "warning"
-      ? 36
-      : 30
-
-  const [progressPct, setProgressPct] = React.useState(
-    typeof staticPercent === "number" ? staticPercent : 48
-  )
-
-  React.useEffect(() => {
-    if (typeof staticPercent === "number") {
-      setProgressPct(staticPercent)
-      return
-    }
-    const startTimer = setTimeout(() => {
-      setProgressPct(defaultPct)
-    }, 50)
-    return () => clearTimeout(startTimer)
-  }, [staticPercent, defaultPct])
+  const isStatic = typeof staticPercent === "number"
 
   return (
     <div
       aria-hidden="true"
-      className="pointer-events-none h-[5px] w-full rounded-full bg-[#E5E7EB] dark:bg-slate-800 overflow-hidden"
+      className="pointer-events-none h-[6px] w-full rounded-full bg-[#E5E7EB] dark:bg-slate-800 overflow-hidden"
     >
       <div
-        className="h-full rounded-full transition-[width] ease-out"
+        className="h-full rounded-full"
         style={{
           ...getOptionAStripeStyle(resolved),
-          width: `${progressPct}%`,
-          transitionDuration: typeof staticPercent === "number" ? "300ms" : `${durationMs}ms`,
+          width: isStatic ? `${Math.min(100, Math.max(0, staticPercent))}%` : "100%",
+          animation: isStatic
+            ? "toast-stripe-shift 0.75s linear infinite"
+            : `toast-countdown ${durationMs}ms linear forwards, toast-stripe-shift 0.75s linear infinite`,
         }}
       />
     </div>

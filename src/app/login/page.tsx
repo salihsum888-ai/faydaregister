@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { useAuth, useUser, useFirestore, useDoc, useMemoFirebase, useCollection } from '@/firebase';
@@ -36,7 +36,9 @@ import { SixBoxOtp, OtpVerificationStatus } from '@/components/auth/six-box-otp'
 import { useTranslation } from '@/i18n/language-provider';
 import { LanguageSwitcher } from '@/components/layout/language-switcher';
 
-const DEFAULT_LOGO = "https://services.eaes.et/NID-Logos/Fayda%20For%20Ethiopia%20logo-%20english-2-01.png";
+import { isMaintenanceActiveNow, mergeBrandingConfig, resolveSafeLogoUrl } from '@/lib/branding';
+import { isOfficerCurrentlySuspended } from '@/lib/presence';
+import { SuspendedAccountScreen } from '@/components/auth/suspended-screen';
 
 function GlassyAuthBackdrop({
   tone = 'default',
@@ -96,6 +98,7 @@ export default function LoginPage() {
   const [verificationPhase, setVerificationPhase] = useState<'none' | 'credentials'>('none');
   const [credentialOutcome, setCredentialOutcome] = useState<VerificationOutcome>('verifying');
   const [credentialError, setCredentialError] = useState<string>('');
+  const revokedSignOutRef = useRef<string | null>(null);
   
   const auth = useAuth();
   const db = useFirestore();
@@ -150,9 +153,34 @@ export default function LoginPage() {
   }, [user?.uid]);
 
   useEffect(() => {
-    if (isUserLoading || isProfileLoading || !user || !profile) return;
+    if (isUserLoading || isProfileLoading || !user) return;
+    if (!profile) {
+      if (
+        verificationPhase === 'none' &&
+        mode !== 'register' &&
+        !isSubmitting &&
+        revokedSignOutRef.current !== user.uid
+      ) {
+        revokedSignOutRef.current = user.uid;
+        sessionStorage.removeItem('fayda_mfa_verified');
+        sessionStorage.removeItem('fayda_mfa_verified_uid');
+        toast({
+          title: t('auth.toastVerificationFailedTitle'),
+          description: t('auth.errUserNotFound'),
+          variant: 'destructive',
+        });
+        void signOut(auth);
+      }
+      return;
+    }
+    revokedSignOutRef.current = null;
     if (verificationPhase !== 'none') return;
     if (otpStatus === 'verifying' || otpStatus === 'success') return;
+
+    // If account is suspended, stop here and display the suspension notice + reason immediately
+    if (profile.role !== 'admin' && isOfficerCurrentlySuspended(profile)) {
+      return;
+    }
 
     const isMfaRequired = profile.twoFactorEnabled !== false;
 
@@ -187,7 +215,7 @@ export default function LoginPage() {
     } else {
       router.push('/dashboard');
     }
-  }, [user, profile, isUserLoading, isProfileLoading, router, isOtpVerified, generatedSecret, mode, verificationPhase, otpStatus]);
+  }, [user, profile, isUserLoading, isProfileLoading, router, isOtpVerified, generatedSecret, mode, verificationPhase, otpStatus, isSubmitting, auth, toast, t]);
 
   const handleLogout = async () => {
     sessionStorage.removeItem('fayda_mfa_verified');
@@ -386,7 +414,7 @@ export default function LoginPage() {
 
   const isInitializing = isUserLoading || isAdminCheckLoading || (user && isProfileLoading && mode !== 'otp-setup' && mode !== 'otp' && verificationPhase === 'none');
   const bureauName = branding?.bureauName || 'FaydaTrack';
-  const logoUrl = branding?.logoUrl || DEFAULT_LOGO;
+  const logoUrl = resolveSafeLogoUrl(branding?.logoUrl);
   const resolvedRoleLabel =
     profile?.role === 'admin'
       ? t('common.adminRole')
@@ -448,6 +476,26 @@ export default function LoginPage() {
           </p>
         </div>
       </div>
+    );
+  }
+
+  if (
+    user &&
+    profile &&
+    profile.role !== 'admin' &&
+    isOfficerCurrentlySuspended(profile) &&
+    verificationPhase === 'none'
+  ) {
+    return (
+      <SuspendedAccountScreen
+        profile={profile}
+        onSignedOut={() => {
+          setMode('login');
+          setPassword('');
+          setOtpCode('');
+          setIsOtpVerified(false);
+        }}
+      />
     );
   }
 
@@ -749,6 +797,17 @@ export default function LoginPage() {
           </CardHeader>
           
           <CardContent className="px-8 pb-9">
+            {branding && isMaintenanceActiveNow(mergeBrandingConfig(branding)) && (
+              <div className="mb-5 rounded-2xl border border-amber-500/35 bg-amber-500/10 px-4 py-3 text-left space-y-1">
+                <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300 text-xs font-extrabold">
+                  <Lock className="h-3.5 w-3.5 shrink-0" />
+                  <span>{branding.maintenanceTitle || 'Maintenance Mode Active'}</span>
+                </div>
+                <p className="text-[11px] text-amber-900/80 dark:text-amber-200/85 leading-relaxed">
+                  Only administrators and authorized bypass accounts can access the portal until maintenance completes.
+                </p>
+              </div>
+            )}
             <form onSubmit={handleSubmit} className="space-y-5">
               {mode === 'register' && (
                 <div className="space-y-1.5 animate-in fade-in slide-in-from-top-2 duration-300">

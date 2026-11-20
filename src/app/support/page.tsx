@@ -43,7 +43,7 @@ import {
   ensureRingtoneAudioUnlocked,
   playCallToneBurst,
 } from '@/lib/call-ringtone';
-import { cn } from '@/lib/utils';
+import { cn, safeTimeMs } from '@/lib/utils';
 
 const AFFECTED_PAGES = [
   'Dashboard / Home',
@@ -161,7 +161,7 @@ export default function WebSupportPage() {
 
   const sortedTickets = useMemo(() => {
     const list = [...(rawTickets || [])].sort(
-      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      (a, b) => safeTimeMs(b.createdAt) - safeTimeMs(a.createdAt)
     );
     if (statusFilter === 'all') return list;
     return list.filter((item) => item.status === statusFilter);

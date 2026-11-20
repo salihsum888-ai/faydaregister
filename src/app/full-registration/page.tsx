@@ -33,7 +33,7 @@ import {
   CheckCircle2,
   XCircle,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, safeParseDate } from '@/lib/utils';
 import { DailyReport, MonthlySummary, Registration, UserProfile } from '@/lib/types';
 import { format, startOfMonth } from 'date-fns';
 import {
@@ -286,8 +286,9 @@ export default function FullRegistrationPage() {
   }, [rawReports, isAdmin, selectedOfficerFilter]);
 
   const handleManualSync = () => {
-    if (!db || !user || !reports || !profile) return;
+    if (!db || !user || !reports) return;
     setIsSyncing(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const targetOfficerId =
       isAdmin && selectedOfficerFilter !== 'ALL' ? selectedOfficerFilter : user.uid;
@@ -304,8 +305,9 @@ export default function FullRegistrationPage() {
       const docRef = doc(db, 'monthly_summaries', summaryId);
 
       const monthReports = officerReports.filter((r) => {
-        const rDate = new Date(r.date);
+        const rDate = safeParseDate(r.date);
         return (
+          rDate !== null &&
           rDate.getMonth() === checkDate.getMonth() &&
           rDate.getFullYear() === checkDate.getFullYear()
         );
@@ -336,7 +338,7 @@ export default function FullRegistrationPage() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'STATUS_UPDATE',
       'grand_ledger',
       `Grand Ledger: Manual protocol synchronization completed. ${syncCount} archives recalculated and verified.`
@@ -351,7 +353,8 @@ export default function FullRegistrationPage() {
   };
 
   const handleSaveManualArchive = () => {
-    if (!db || !user || !profile) return;
+    if (!db || !user) return;
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
     const ethioVal = Math.max(0, Number(archiveEthio || 0));
     const safaricomVal = Math.max(0, Number(archiveSafaricom || 0));
     const totalVal = ethioVal + safaricomVal;
@@ -389,7 +392,7 @@ export default function FullRegistrationPage() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'STATUS_UPDATE',
       summaryId,
       `Grand Ledger: Logged finalized monthly archive for ${archiveMonth} ${archiveYear} (Total: ${totalVal.toLocaleString()}).`
@@ -453,15 +456,19 @@ export default function FullRegistrationPage() {
           safaricom,
           total,
           status: 'Finalized',
-          date: new Date(parseInt(s.year), MONTHS.indexOf(s.month), 1),
+          date: new Date(
+            parseInt(s.year, 10) || now.getFullYear(),
+            Math.max(0, MONTHS.indexOf(s.month)),
+            1
+          ),
         });
       }
     });
 
     const currentMonthReports =
       reports?.filter((r) => {
-        const rDate = new Date(r.date);
-        return rDate.getMonth() === now.getMonth() && rDate.getFullYear() === now.getFullYear();
+        const rDate = safeParseDate(r.date);
+        return rDate !== null && rDate.getMonth() === now.getMonth() && rDate.getFullYear() === now.getFullYear();
       }) || [];
 
     if (currentMonthReports.length > 0) {
@@ -637,8 +644,9 @@ export default function FullRegistrationPage() {
   };
 
   const handleExportExcel = () => {
-    if (ledger.length === 0 || !user || !profile) return;
+    if (ledger.length === 0 || !user) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const targetRows =
       selectedIds.size > 0 ? ledger.filter((l) => selectedIds.has(l.id)) : ledger;
@@ -662,7 +670,7 @@ export default function FullRegistrationPage() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'PERFORMANCE_REVIEW',
       'grand_ledger',
       `Grand Registry: Exported Excel intelligence (${targetRows.length} periods).`
@@ -676,15 +684,16 @@ export default function FullRegistrationPage() {
   };
 
   const handleExportPDF = () => {
-    if (ledger.length === 0 || !user || !profile) return;
+    if (ledger.length === 0 || !user) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const targetRows =
       selectedIds.size > 0 ? ledger.filter((l) => selectedIds.has(l.id)) : ledger;
 
     const pdf = new jsPDF('l', 'mm', 'a4');
     pdf.setFontSize(14);
-    pdf.text(`Official Bureau Grand Registry: ${profile?.fullName || 'Official'}`, 14, 15);
+    pdf.text(`Official Bureau Grand Registry: ${actorName}`, 14, 15);
     pdf.setFontSize(9);
     pdf.text(
       `Grand Aggregate: ${aggregates.total.toLocaleString()} | Ethio: ${aggregates.ethio.toLocaleString()} (${aggregates.exactEthioPct}%) | Safaricom: ${aggregates.safaricom.toLocaleString()} (${aggregates.exactSafaricomPct}%)`,
@@ -721,7 +730,7 @@ export default function FullRegistrationPage() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'PERFORMANCE_REVIEW',
       'grand_ledger',
       `Grand Registry: Exported PDF historical archive (${targetRows.length} periods).`
@@ -1489,9 +1498,9 @@ export default function FullRegistrationPage() {
         <DialogContent className="sm:max-w-[650px] rounded-3xl p-0 overflow-hidden max-h-[88vh] flex flex-col">
           {inspectedPeriod && (
             <>
-              <DialogHeader className="p-6 border-b bg-muted/20">
-                <DialogTitle className="text-lg font-black uppercase tracking-tight flex items-center gap-2">
-                  <Calendar className="h-5 w-5 text-primary" />
+              <DialogHeader className="p-4 sm:p-6 border-b bg-muted/20">
+                <DialogTitle className="text-base sm:text-lg font-black uppercase tracking-tight flex items-center gap-2 pr-6">
+                  <Calendar className="h-5 w-5 text-primary shrink-0" />
                   {t.fullRegistration.inspectModalTitle.replace('{label}', inspectedPeriod.label)}
                 </DialogTitle>
                 <DialogDescription className="text-xs text-muted-foreground">
@@ -1501,29 +1510,29 @@ export default function FullRegistrationPage() {
                 </DialogDescription>
               </DialogHeader>
 
-              <div className="p-6 space-y-5 overflow-y-auto flex-1">
-                <div className="grid grid-cols-3 gap-3">
-                  <div className="p-4 rounded-2xl bg-muted/30 border border-border">
+              <div className="p-4 sm:p-6 space-y-5 overflow-y-auto flex-1">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className="p-3.5 sm:p-4 rounded-2xl bg-muted/30 border border-border">
                     <span className="text-[10px] font-black uppercase text-muted-foreground block">
                       {t.fullRegistration.colGrandTotal}
                     </span>
-                    <span className="text-2xl font-black text-foreground tabular-nums">
+                    <span className="text-xl sm:text-2xl font-black text-foreground tabular-nums">
                       {formatNumber(inspectedPeriod.total)}
                     </span>
                   </div>
-                  <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20">
+                  <div className="p-3.5 sm:p-4 rounded-2xl bg-emerald-500/10 border border-emerald-500/20">
                     <span className="text-[10px] font-black uppercase text-emerald-600 dark:text-emerald-400 block">
                       Ethio ({inspectedPeriod.exactEthioPct}%)
                     </span>
-                    <span className="text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
+                    <span className="text-xl sm:text-2xl font-black text-emerald-600 dark:text-emerald-400 tabular-nums">
                       {formatNumber(inspectedPeriod.ethio)}
                     </span>
                   </div>
-                  <div className="p-4 rounded-2xl bg-orange-500/10 border border-orange-500/20">
+                  <div className="p-3.5 sm:p-4 rounded-2xl bg-orange-500/10 border border-orange-500/20">
                     <span className="text-[10px] font-black uppercase text-orange-600 dark:text-orange-400 block">
                       Safaricom ({inspectedPeriod.exactSafaricomPct}%)
                     </span>
-                    <span className="text-2xl font-black text-orange-600 dark:text-orange-400 tabular-nums">
+                    <span className="text-xl sm:text-2xl font-black text-orange-600 dark:text-orange-400 tabular-nums">
                       {formatNumber(inspectedPeriod.safaricom)}
                     </span>
                   </div>
@@ -1582,7 +1591,7 @@ export default function FullRegistrationPage() {
                 </div>
               </div>
 
-              <DialogFooter className="p-5 border-t bg-muted/20 flex items-center justify-between gap-2">
+              <DialogFooter className="p-4 sm:p-5 border-t bg-muted/20 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
                 <Button
                   type="button"
                   variant="outline"
@@ -1590,14 +1599,14 @@ export default function FullRegistrationPage() {
                     setInspectedPeriod(null);
                     router.push('/daily-registrations');
                   }}
-                  className="rounded-xl text-xs font-bold"
+                  className="w-full sm:w-auto rounded-xl text-xs font-bold"
                 >
                   {t.fullRegistration.openDailyReportsBtn}
                 </Button>
                 <Button
                   type="button"
                   onClick={() => setInspectedPeriod(null)}
-                  className="rounded-xl text-xs font-bold"
+                  className="w-full sm:w-auto rounded-xl text-xs font-bold"
                 >
                   {t.common.close}
                 </Button>
@@ -1609,17 +1618,17 @@ export default function FullRegistrationPage() {
 
       {/* Log / Update Historical Month Archive Modal */}
       <Dialog open={isArchiveModalOpen} onOpenChange={setIsArchiveModalOpen}>
-        <DialogContent className="sm:max-w-[440px] rounded-3xl p-0 overflow-hidden">
-          <DialogHeader className="p-6 border-b bg-muted/20">
-            <DialogTitle className="text-base font-black uppercase tracking-tight">
+        <DialogContent className="sm:max-w-[440px] rounded-3xl p-0 overflow-hidden max-h-[90dvh] overflow-y-auto">
+          <DialogHeader className="p-4 sm:p-6 border-b bg-muted/20">
+            <DialogTitle className="text-base font-black uppercase tracking-tight pr-6">
               {t.fullRegistration.archiveModalTitle}
             </DialogTitle>
             <DialogDescription className="text-xs text-muted-foreground">
               {t.fullRegistration.archiveModalDesc}
             </DialogDescription>
           </DialogHeader>
-          <div className="p-6 space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+          <div className="p-4 sm:p-6 space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">
                   {t.fullRegistration.monthFieldLabel}
@@ -1657,7 +1666,7 @@ export default function FullRegistrationPage() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-[10px] font-black uppercase tracking-wider text-emerald-600">
                   {t.fullRegistration.ethioCountFieldLabel}

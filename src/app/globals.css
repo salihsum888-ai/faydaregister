@@ -230,6 +230,28 @@
   animation: glass-card-enter 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes toast-stripe-shift {
+  0% {
+    background-position: 0 0;
+  }
+  100% {
+    background-position: 32px 0;
+  }
+}
+
+@keyframes toast-countdown {
+  0% {
+    width: 100%;
+  }
+  100% {
+    width: 0%;
+  }
+}
+
+.animate-toast-stripes {
+  animation: toast-stripe-shift 0.75s linear infinite;
+}
+
 .glass-auth-card {
   @apply bg-white/65 dark:bg-slate-900/60 backdrop-blur-2xl border border-white/75 dark:border-white/15;
   box-shadow: 0 24px 68px -12px rgba(15, 23, 42, 0.18), 0 1px 0 0 rgba(255, 255, 255, 0.75) inset;
@@ -548,6 +570,101 @@
     0 8px 16px -3px rgba(0, 0, 0, 0.55),
     inset 0 2px 4px rgba(255, 255, 255, 0.18),
     inset 0 -3px 5px rgba(0, 0, 0, 0.55);
+}
+
+/* ==========================================================================
+   Branding Studio Global Overrides (Tab Bars, Card Surfaces, UI Density)
+   ========================================================================== */
+
+/* --- Tab Bar Style: Glass Pill --- */
+html[data-tab-style="glass-pill"] .tabs-list-themed {
+  @apply bg-white/55 dark:bg-slate-900/55 backdrop-blur-xl border border-white/80 dark:border-white/15 rounded-2xl;
+  box-shadow: 0 2px 10px -2px rgba(15, 23, 42, 0.06) inset, 0 8px 24px -8px rgba(15, 23, 42, 0.08);
+}
+
+html.dark[data-tab-style="glass-pill"] .tabs-list-themed {
+  box-shadow: 0 2px 12px -2px rgba(0, 0, 0, 0.45) inset, 0 8px 24px -8px rgba(0, 0, 0, 0.45);
+}
+
+html[data-tab-style="glass-pill"] .tabs-trigger-themed {
+  @apply rounded-xl border border-transparent bg-transparent shadow-none;
+}
+
+html[data-tab-style="glass-pill"] .tabs-trigger-themed[data-state="active"] {
+  @apply bg-white/95 dark:bg-white/[0.14] text-foreground border-white/90 dark:border-white/25 backdrop-blur-md;
+  box-shadow: 0 6px 18px -4px rgba(15, 23, 42, 0.12), 0 1px 0 0 rgba(255, 255, 255, 0.9) inset;
+}
+
+/* --- Tab Bar Style: Minimal Underline --- */
+html[data-tab-style="underline"] .tabs-list-themed {
+  @apply bg-transparent dark:bg-transparent border-0 border-b border-border rounded-none p-0 h-auto gap-1 shadow-none;
+  box-shadow: none !important;
+}
+
+html[data-tab-style="underline"] .tabs-trigger-themed {
+  @apply rounded-none border-0 border-b-2 border-transparent bg-transparent shadow-none px-4 py-2.5 text-muted-foreground hover:text-foreground;
+  box-shadow: none !important;
+  transform: none !important;
+}
+
+html[data-tab-style="underline"] .tabs-trigger-themed[data-state="active"] {
+  @apply bg-transparent dark:bg-transparent border-b-2 border-primary text-primary shadow-none;
+  box-shadow: none !important;
+}
+
+/* --- Tab Bar Style: Segmented Solid --- */
+html[data-tab-style="segmented-solid"] .tabs-list-themed {
+  @apply bg-muted/90 dark:bg-slate-900 border border-border rounded-xl p-1;
+  box-shadow: none !important;
+}
+
+html[data-tab-style="segmented-solid"] .tabs-trigger-themed {
+  @apply rounded-lg border-transparent bg-transparent shadow-none text-muted-foreground hover:text-foreground;
+  box-shadow: none !important;
+}
+
+html[data-tab-style="segmented-solid"] .tabs-trigger-themed[data-state="active"] {
+  @apply bg-primary text-primary-foreground border-transparent;
+  box-shadow: 0 4px 12px -2px hsl(var(--primary) / 0.35) !important;
+}
+
+/* --- Card Surface Mode: Clay 3D --- */
+html[data-surface-style="clay"] .glass-card-surface {
+  @apply !bg-gradient-to-br !from-white !via-[#f6f9fc] !to-[#e9eff6] dark:!from-[#1e293b] dark:!via-[#172033] dark:!to-[#0f172a] !border-2 !border-white/95 dark:!border-slate-700/70 !backdrop-blur-none;
+  box-shadow:
+    0 20px 42px -12px rgba(15, 23, 42, 0.14),
+    inset 0 6px 12px rgba(255, 255, 255, 0.98),
+    inset 0 -7px 15px rgba(148, 163, 184, 0.38);
+}
+
+html.dark[data-surface-style="clay"] .glass-card-surface {
+  box-shadow:
+    0 24px 48px -12px rgba(0, 0, 0, 0.68),
+    inset 0 4px 10px rgba(255, 255, 255, 0.14),
+    inset 0 -7px 15px rgba(0, 0, 0, 0.65);
+}
+
+/* --- Card Surface Mode: Clean Flat --- */
+html[data-surface-style="flat"] .glass-card-surface,
+html[data-surface-style="flat"] .clay-card {
+  @apply !bg-card !bg-none !border !border-border !backdrop-blur-none;
+  box-shadow: 0 1px 2px 0 rgba(15, 23, 42, 0.05) !important;
+}
+
+html.dark[data-surface-style="flat"] .glass-card-surface,
+html.dark[data-surface-style="flat"] .clay-card {
+  box-shadow: 0 1px 3px 0 rgba(0, 0, 0, 0.35) !important;
+}
+
+/* --- UI Density: Compact --- */
+html[data-density="compact"] main {
+  @apply pt-4 sm:pt-5;
+}
+
+html[data-density="compact"] table td,
+html[data-density="compact"] table th {
+  padding-top: 0.45rem;
+  padding-bottom: 0.45rem;
 }
 
 @media print {

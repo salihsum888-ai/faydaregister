@@ -18,13 +18,18 @@ service cloud.firestore {
       allow read: if isSignedIn();
       // Users can create their own profile (or admins can provision any profile).
       allow create: if isAdmin() || (isSignedIn() && request.auth.uid == userId);
-      // Non-admin users cannot escalate their own role, change their official email, or alter their ID.
+      // Non-admin users cannot escalate their own role, change their official email, alter their ID, or modify suspension fields.
       allow update: if isAdmin() || (
         isSignedIn() &&
         request.auth.uid == userId &&
         (!('role' in request.resource.data) || request.resource.data.role == resource.data.role) &&
         (!('email' in request.resource.data) || request.resource.data.email == resource.data.email) &&
-        (!('id' in request.resource.data) || request.resource.data.id == resource.data.id)
+        (!('id' in request.resource.data) || request.resource.data.id == resource.data.id) &&
+        (!('isSuspended' in request.resource.data) || request.resource.data.isSuspended == resource.data.isSuspended) &&
+        (!('suspendedReason' in request.resource.data) || request.resource.data.suspendedReason == resource.data.suspendedReason) &&
+        (!('suspendedAt' in request.resource.data) || request.resource.data.suspendedAt == resource.data.suspendedAt) &&
+        (!('suspendedUntil' in request.resource.data) || request.resource.data.suspendedUntil == resource.data.suspendedUntil) &&
+        (!('suspendedBy' in request.resource.data) || request.resource.data.suspendedBy == resource.data.suspendedBy)
       );
       allow delete: if isAdmin();
 

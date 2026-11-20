@@ -85,3 +85,21 @@ export function formatRealTimePresence(
 
   return labels.lastSeenDate.replace('{date}', format(seenDate, 'MMM dd, HH:mm'));
 }
+
+/**
+ * Returns true if an officer account is actively suspended right now.
+ * Automatically honors `suspendedUntil` when a timed suspension expires.
+ */
+export function isOfficerCurrentlySuspended(
+  profile?: UserProfile | null,
+  nowMs: number = Date.now()
+): boolean {
+  if (!profile || !profile.isSuspended) return false;
+  if (profile.suspendedUntil) {
+    const untilMs = Date.parse(profile.suspendedUntil);
+    if (!Number.isNaN(untilMs) && nowMs >= untilMs) {
+      return false;
+    }
+  }
+  return true;
+}

@@ -66,7 +66,7 @@ import { StatusBadge } from '@/components/dashboard/status-badge';
 import { RegistrationFormModal } from '@/components/registrations/registration-form-modal';
 import { TablePagination } from '@/components/ui/table-pagination';
 import { useToast } from '@/hooks/use-toast';
-import { cn } from '@/lib/utils';
+import { cn, safeParseDate, safeFormatDate, safeTimeMs, commitBatchOperations } from '@/lib/utils';
 import { Checkbox } from '@/components/ui/checkbox';
 import { logAuditAction } from '@/lib/audit';
 import { useTranslation } from '@/i18n/language-provider';
@@ -159,8 +159,8 @@ export default function PrintingPage() {
         return false;
       }
       if (periodFilter === 'current') {
-        const regDate = new Date(reg.submissionDate);
-        if (!isSameMonth(regDate, now)) return false;
+        const regDate = safeParseDate(reg.submissionDate);
+        if (!regDate || !isSameMonth(regDate, now)) return false;
       }
       const instName = (reg.institutionName || reg.schoolName || '').trim();
       if (originFilter === 'INSTITUTION' && !instName) return false;
@@ -203,8 +203,8 @@ export default function PrintingPage() {
         const q = searchTerm.toLowerCase();
         const instName = (reg.institutionName || reg.schoolName || '').toLowerCase();
         const matchesSearch =
-          reg.applicantName.toLowerCase().includes(q) ||
-          reg.id.toLowerCase().includes(q) ||
+          (reg.applicantName || '').toLowerCase().includes(q) ||
+          (reg.id || '').toLowerCase().includes(q) ||
           instName.includes(q);
         if (!matchesSearch) return false;
 
@@ -213,7 +213,7 @@ export default function PrintingPage() {
 
         return true;
       })
-      .sort((a, b) => new Date(b.submissionDate).getTime() - new Date(a.submissionDate).getTime());
+      .sort((a, b) => safeTimeMs(b.submissionDate) - safeTimeMs(a.submissionDate));
   }, [scopedProcessedRecords, searchTerm, filterPrinted]);
 
   useEffect(() => {
@@ -251,29 +251,30 @@ export default function PrintingPage() {
   };
 
   const handleBulkMarkPrinted = async () => {
-    if (!db || selectedIds.size === 0 || !user || !profile) return;
+    if (!db || selectedIds.size === 0 || !user) return;
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     setIsBulkProcessing(true);
-    const batch = writeBatch(db);
     const count = selectedIds.size;
     const nowTs = format(new Date(), 'MMM dd, HH:mm');
+    const updatedAt = new Date().toISOString();
 
-    selectedIds.forEach((id) => {
+    const batchOps = Array.from(selectedIds).map((id) => (batch: ReturnType<typeof writeBatch>) => {
       const reg = filteredItems.find((r) => r.id === id);
       batch.update(doc(db, 'registrations', id), {
         isPrinted: true,
-        updatedAt: new Date().toISOString(),
+        updatedAt,
         remarks: `${reg?.remarks || ''}\n[PRINTING TERMINAL]: Bulk marked as physically printed on ${nowTs}`,
       });
     });
 
     try {
-      await batch.commit();
+      await commitBatchOperations(db, batchOps);
 
       logAuditAction(
         db,
         user,
-        profile.fullName,
+        actorName,
         'STATUS_UPDATE',
         'bulk_printing',
         `Bulk Printing: Marked ${count} processed records as physically issued.`
@@ -296,7 +297,8 @@ export default function PrintingPage() {
   };
 
   const handleMarkPrinted = async (reg: Registration, printedState = true) => {
-    if (!db || !user || !profile) return;
+    if (!db || !user) return;
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     try {
       await updateDocumentNonBlocking(doc(db, 'registrations', reg.id), {
@@ -310,7 +312,7 @@ export default function PrintingPage() {
       logAuditAction(
         db,
         user,
-        profile.fullName,
+        actorName,
         'STATUS_UPDATE',
         reg.id,
         `Printing Terminal: Marked ID for ${reg.applicantName} as ${
@@ -334,14 +336,15 @@ export default function PrintingPage() {
   };
 
   const handleExportExcel = () => {
-    if (filteredItems.length === 0 || !profile) return;
+    if (filteredItems.length === 0 || !user) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const exportData = filteredItems.map((r) => ({
       'Registry ID': r.id,
       Applicant: r.applicantName,
       Institution: r.institutionName || r.schoolName || 'Individual',
-      'Inbound Date': format(new Date(r.submissionDate), 'yyyy-MM-dd'),
+      'Inbound Date': safeFormatDate(r.submissionDate, 'yyyy-MM-dd'),
       Phone: r.phone,
       Location: r.location,
       'Issuance Status': r.isPrinted ? 'PRINTED' : 'PENDING',
@@ -354,8 +357,8 @@ export default function PrintingPage() {
 
     logAuditAction(
       db,
-      user!,
-      profile.fullName,
+      user,
+      actorName,
       'PERFORMANCE_REVIEW',
       'printing_terminal',
       `Exported XLSX production report for ${filteredItems.length} IDs.`
@@ -369,14 +372,15 @@ export default function PrintingPage() {
   };
 
   const handleExportPDF = () => {
-    if (filteredItems.length === 0 || !profile) return;
+    if (filteredItems.length === 0 || !user) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const docPdf = new jsPDF('l', 'mm', 'a4');
     docPdf.text('Official Bureau Production & Issuance Manifest', 14, 15);
     docPdf.setFontSize(10);
     docPdf.text(
-      `Issuer: ${profile.fullName} | Queue: ${filteredItems.length} Units | Issuance Rate: ${productionMetrics.issuanceRate.toFixed(
+      `Issuer: ${actorName} | Queue: ${filteredItems.length} Units | Issuance Rate: ${productionMetrics.issuanceRate.toFixed(
         2
       )}% | Date: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`,
       14,
@@ -384,12 +388,12 @@ export default function PrintingPage() {
     );
 
     const rows = filteredItems.map((r) => [
-      r.id.substring(0, 15) + '...',
-      r.applicantName,
+      (r.id || '').substring(0, 15) + '...',
+      r.applicantName || '—',
       r.institutionName || r.schoolName || 'Individual',
-      format(new Date(r.submissionDate), 'MMM dd, yyyy'),
-      r.phone,
-      r.location.split(',')[0],
+      safeFormatDate(r.submissionDate, 'MMM dd, yyyy'),
+      r.phone || '—',
+      (r.location || '—').split(',')[0],
       r.isPrinted ? 'PRINTED' : 'PENDING',
     ]);
 
@@ -415,8 +419,8 @@ export default function PrintingPage() {
 
     logAuditAction(
       db,
-      user!,
-      profile.fullName,
+      user,
+      actorName,
       'PERFORMANCE_REVIEW',
       'printing_terminal',
       `Exported PDF production report for ${filteredItems.length} IDs.`
@@ -894,7 +898,7 @@ export default function PrintingPage() {
                           </TableCell>
                           <TableCell>
                             <span className="text-[13px] text-slate-600 dark:text-slate-300">
-                              {format(new Date(reg.submissionDate), 'dd MMM yyyy')}
+                              {safeFormatDate(reg.submissionDate, 'dd MMM yyyy')}
                             </span>
                           </TableCell>
                           <TableCell>
@@ -1011,8 +1015,8 @@ export default function PrintingPage() {
       <Dialog open={!!slipRecord} onOpenChange={(open) => !open && setSlipRecord(null)}>
         <DialogContent className="max-w-lg rounded-3xl">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-black uppercase tracking-tight">
-              <ShieldCheck className="h-5 w-5 text-primary" />
+            <DialogTitle className="flex items-center gap-2 font-black uppercase tracking-tight pr-6">
+              <ShieldCheck className="h-5 w-5 text-primary shrink-0" />
               {t.printingPage.slipModalTitle}
             </DialogTitle>
             <DialogDescription>
@@ -1021,16 +1025,16 @@ export default function PrintingPage() {
           </DialogHeader>
 
           {slipRecord && (
-            <div className="p-5 rounded-2xl border-2 border-dashed border-primary/30 bg-primary/[0.03] space-y-4">
-              <div className="flex items-start justify-between border-b border-border pb-3">
-                <div>
+            <div className="p-4 sm:p-5 rounded-2xl border-2 border-dashed border-primary/30 bg-primary/[0.03] space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2 border-b border-border pb-3">
+                <div className="min-w-0">
                   <p className="text-[10px] font-black uppercase tracking-widest text-primary">
                     {t.printingPage.slipHeaderBadge}
                   </p>
-                  <h3 className="text-lg font-black text-foreground mt-0.5">
+                  <h3 className="text-base sm:text-lg font-black text-foreground mt-0.5 break-words">
                     {slipRecord.applicantName}
                   </h3>
-                  <p className="text-xs text-muted-foreground">
+                  <p className="text-xs text-muted-foreground break-words">
                     {slipRecord.institutionName ||
                       slipRecord.schoolName ||
                       t.printingPage.individualEnrollmentText}
@@ -1038,7 +1042,7 @@ export default function PrintingPage() {
                 </div>
                 <span
                   className={cn(
-                    'px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest',
+                    'px-2.5 py-1 rounded-lg text-[10px] font-black uppercase tracking-widest shrink-0',
                     slipRecord.isPrinted
                       ? 'bg-emerald-500/15 text-emerald-600'
                       : 'bg-amber-500/15 text-amber-600'
@@ -1058,7 +1062,7 @@ export default function PrintingPage() {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div className="p-2.5 rounded-xl bg-background border border-border">
                     <span className="text-[9px] font-black uppercase tracking-widest text-muted-foreground block">
                       {t.printingPage.phoneFieldLabel}
@@ -1070,7 +1074,7 @@ export default function PrintingPage() {
                       {t.printingPage.dateFieldLabel}
                     </span>
                     <span className="font-mono font-bold">
-                      {format(new Date(slipRecord.submissionDate), 'yyyy-MM-dd')}
+                      {safeFormatDate(slipRecord.submissionDate, 'yyyy-MM-dd')}
                     </span>
                   </div>
                 </div>
@@ -1085,7 +1089,7 @@ export default function PrintingPage() {
                   handleMarkPrinted(slipRecord, true);
                   setSlipRecord({ ...slipRecord, isPrinted: true });
                 }}
-                className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl"
+                className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs rounded-xl"
               >
                 <CheckCircle2 className="h-4 w-4 mr-1.5" /> {t.printingPage.markAsIssuedModalBtn}
               </Button>
@@ -1093,7 +1097,7 @@ export default function PrintingPage() {
             <Button
               variant="outline"
               onClick={() => window.print()}
-              className="font-bold text-xs rounded-xl"
+              className="w-full sm:w-auto font-bold text-xs rounded-xl"
             >
               <Printer className="h-4 w-4 mr-1.5" /> {t.printingPage.printSlipModalBtn}
             </Button>

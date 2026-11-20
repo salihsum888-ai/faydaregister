@@ -40,8 +40,7 @@ import { FaydaIsometricScene } from '@/components/landing/fayda-isometric-scene'
 import { useTranslation } from '@/i18n/language-provider';
 import { cn } from '@/lib/utils';
 
-const DEFAULT_LOGO =
-  'https://services.eaes.et/NID-Logos/Fayda%20For%20Ethiopia%20logo-%20english-2-01.png';
+import { resolveSafeLogoUrl } from '@/lib/branding';
 
 export default function LandingPage() {
   const { user } = useUser();
@@ -133,7 +132,7 @@ export default function LandingPage() {
   }, [registrations, reports, officers]);
 
   const bureauName = branding?.bureauName || 'FaydaTrack';
-  const logoUrl = branding?.logoUrl || DEFAULT_LOGO;
+  const logoUrl = resolveSafeLogoUrl(branding?.logoUrl);
   const systemProtocol = branding?.systemProtocol || 'Protocol v4.2';
   const publicEnabled = branding?.publicLookupEnabled !== false;
   const portalHref = user ? (profile?.role === 'admin' ? '/admin' : '/dashboard') : '/login';

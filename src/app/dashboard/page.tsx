@@ -35,7 +35,7 @@ import { Registration, DashboardStats, Announcement, DailyReport, UserProfile } 
 import { RegistrationFormModal } from '@/components/registrations/registration-form-modal';
 import { Button } from '@/components/ui/button';
 import Link from 'next/link';
-import { cn } from '@/lib/utils';
+import { cn, safeFormatDate, safeTimeMs } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { logAuditAction } from '@/lib/audit';
 import { format, subDays } from 'date-fns';
@@ -126,11 +126,7 @@ export default function OfficerDashboard() {
     const todayStr = format(new Date(), 'yyyy-MM-dd');
     const todayReports = (reports || []).filter((r) => r.date === todayStr);
     const todayRecords = (rawRegistrations || []).filter((r) => {
-      try {
-        return format(new Date(r.submissionDate), 'yyyy-MM-dd') === todayStr;
-      } catch {
-        return false;
-      }
+      return safeFormatDate(r.submissionDate, 'yyyy-MM-dd', '') === todayStr;
     });
 
     if (todayReports.length > 0) {
@@ -190,11 +186,7 @@ export default function OfficerDashboard() {
   const sortedAnnouncements = useMemo(() => {
     if (!announcements) return [];
     return [...announcements].sort((a, b) => {
-      const getTs = (item: Announcement) => {
-        if (item.timestamp?.toDate) return item.timestamp.toDate().getTime();
-        return new Date(item.date).getTime();
-      };
-      return getTs(b) - getTs(a);
+      return safeTimeMs(b.timestamp || b.date) - safeTimeMs(a.timestamp || a.date);
     });
   }, [announcements]);
 
@@ -215,9 +207,9 @@ export default function OfficerDashboard() {
       if (!searchTerm) return true;
       const q = searchTerm.toLowerCase();
       return (
-        reg.applicantName.toLowerCase().includes(q) ||
-        reg.id.toLowerCase().includes(q) ||
-        reg.status.toLowerCase().includes(q) ||
+        (reg.applicantName || '').toLowerCase().includes(q) ||
+        (reg.id || '').toLowerCase().includes(q) ||
+        (reg.status || '').toLowerCase().includes(q) ||
         (reg.institutionName || reg.schoolName || '').toLowerCase().includes(q)
       );
     });
@@ -280,7 +272,7 @@ export default function OfficerDashboard() {
         .filter((r) => r.date === date)
         .reduce((acc, curr) => acc + (curr.total || 0), 0);
       return {
-        name: format(new Date(date), 'MMM dd'),
+        name: safeFormatDate(date, 'MMM dd', date),
         total: dayTotal,
       };
     });
@@ -328,14 +320,15 @@ export default function OfficerDashboard() {
   };
 
   const handleExportExcel = () => {
-    if (filteredRegistrations.length === 0 || !user || !profile) return;
+    if (filteredRegistrations.length === 0 || !user || !db) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const exportData = filteredRegistrations.map((r) => ({
       ID: r.id,
       Applicant: r.applicantName,
       'Institution Name': r.institutionName || r.schoolName || t.registrationTable.individualCitizen,
-      Date: format(new Date(r.submissionDate), 'yyyy-MM-dd'),
+      Date: safeFormatDate(r.submissionDate, 'yyyy-MM-dd', ''),
       Status: t.common.status[r.status] || r.status,
       Location: r.location,
     }));
@@ -348,7 +341,7 @@ export default function OfficerDashboard() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'PERFORMANCE_REVIEW',
       'officer_dashboard',
       `Dashboard: Generated XLSX worklist snapshot for ${filteredRegistrations.length} records.`
@@ -362,16 +355,17 @@ export default function OfficerDashboard() {
   };
 
   const handleExportPDF = () => {
-    if (filteredRegistrations.length === 0 || !user || !profile) return;
+    if (filteredRegistrations.length === 0 || !user || !db) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const pdfDoc = new jsPDF();
-    pdfDoc.text(`Worklist Snapshot: ${profile.fullName}`, 14, 15);
+    pdfDoc.text(`Worklist Snapshot: ${actorName}`, 14, 15);
     const rows = filteredRegistrations.map((r) => [
-      r.id.substring(0, 15),
+      (r.id || '').substring(0, 15),
       r.applicantName,
       r.institutionName || r.schoolName || t.registrationTable.individualCitizen,
-      format(new Date(r.submissionDate), 'MMM dd'),
+      safeFormatDate(r.submissionDate, 'MMM dd', 'N/A'),
       t.common.status[r.status] || r.status,
     ]);
     autoTable(pdfDoc, {
@@ -386,7 +380,7 @@ export default function OfficerDashboard() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'PERFORMANCE_REVIEW',
       'officer_dashboard',
       `Dashboard: Generated PDF worklist archive for ${filteredRegistrations.length} records.`

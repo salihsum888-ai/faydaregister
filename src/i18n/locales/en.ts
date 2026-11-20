@@ -1506,7 +1506,7 @@ export const en = {
     acknowledgeTooltip: 'Mark as read',
     emptyTitle: 'All Caught Up',
     emptyDesc:
-      'You have no pending notifications. Click any sample card above to test live alerts.',
+      'You have no pending notifications, unread chat messages, or new announcements right now.',
     showingPagination: 'Showing {showing} of {total} Notifications',
     pageOfTotal: 'Page {current} of {total}',
     footerNote:

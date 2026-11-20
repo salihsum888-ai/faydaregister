@@ -42,7 +42,7 @@ import {
   Smartphone
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { cn } from '@/lib/utils';
+import { cn, safeTimeMs } from '@/lib/utils';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -56,7 +56,7 @@ import { useAuth, useUser, useDoc, useMemoFirebase, useFirestore, useCollection 
 import { updateDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { signOut } from 'firebase/auth';
 import { doc, collection, query, where } from 'firebase/firestore';
-import { UserProfile, Notification, SystemSettings, Conversation } from '@/lib/types';
+import { UserProfile, Notification, Conversation, Announcement } from '@/lib/types';
 import { useEffect, useState, useRef, useMemo } from 'react';
 import { useTheme } from 'next-themes';
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar';
@@ -70,7 +70,8 @@ import {
   clearIncomingCallSystemNotification,
 } from '@/lib/call-ringtone';
 
-const DEFAULT_LOGO = "https://services.eaes.et/NID-Logos/Fayda%20For%20Ethiopia%20logo-%20english-2-01.png";
+import { getLogoInnerShapeClass, getLogoShapeClass, resolveSafeLogoUrl } from '@/lib/branding';
+import { useBranding } from '@/components/branding/branding-provider';
 
 export function Navbar() {
   const pathname = usePathname();
@@ -116,11 +117,7 @@ export function Navbar() {
     };
   }, []);
 
-  const brandingRef = useMemoFirebase(() => {
-    if (!db) return null;
-    return doc(db, 'system_settings', 'branding');
-  }, [db]);
-  const { data: branding } = useDoc<SystemSettings>(brandingRef);
+  const { branding } = useBranding();
 
   const userProfileRef = useMemoFirebase(() => {
     if (!db || !user?.uid) return null;
@@ -187,6 +184,12 @@ export function Navbar() {
 
   const { data: unreadNotifications } = useCollection<Notification>(unreadNotificationsQuery);
 
+  const announcementsQuery = useMemoFirebase(() => {
+    if (!db || !user?.uid) return null;
+    return query(collection(db, 'announcements'));
+  }, [db, user?.uid]);
+  const { data: announcementsList } = useCollection<Announcement>(announcementsQuery);
+
   const userConvsQuery = useMemoFirebase(() => {
     if (!db || !user?.uid) return null;
     return query(
@@ -198,12 +201,7 @@ export function Navbar() {
 
   const unreadChatCount = useMemo(() => {
     if (!userConversations || !user?.uid) return 0;
-    const getTs = (d: any) => {
-      if (!d) return 0;
-      if (typeof d === 'string') return new Date(d).getTime();
-      if (d.toDate) return d.toDate().getTime();
-      return new Date(d).getTime();
-    };
+    const getTs = (d: any) => safeTimeMs(d);
     const profileReadTs = profile?.lastMessageReadAt ? getTs(profile.lastMessageReadAt) : 0;
     return userConversations.filter((c) => {
       if (c.isMeetingRoom) return false;
@@ -215,6 +213,49 @@ export function Navbar() {
       return lastMsgTs > effectiveReadTs;
     }).length;
   }, [userConversations, user?.uid, profile?.lastMessageReadAt]);
+
+  const unreadAnnouncementCount = useMemo(() => {
+    if (!announcementsList || !user?.uid) return 0;
+    const getTs = (d: any) => safeTimeMs(d);
+    const lastRead = profile?.lastAnnouncementReadAt ? getTs(profile.lastAnnouncementReadAt) : 0;
+    const readIds = new Set(profile?.readAnnouncementIds || []);
+    const dismissedIds = new Set(profile?.dismissedAnnouncementIds || []);
+    const userRole = profile?.role || 'reviewer';
+    const userRegion = (profile?.region || '').trim().toLowerCase();
+
+    const nowMs = Date.now();
+    return announcementsList.filter((a) => {
+      if (dismissedIds.has(a.id)) return false;
+      if (a.status === 'draft') return false;
+      if (a.expiresAt) {
+        const expMs = getTs(a.expiresAt);
+        if (expMs > 0 && expMs <= nowMs) return false;
+      }
+      if (userRole !== 'admin') {
+        if (a.targetRole && a.targetRole !== 'all' && a.targetRole !== userRole) {
+          return false;
+        }
+        const targetReg = (a.targetRegion || '').trim().toLowerCase();
+        if (targetReg && targetReg !== 'global' && userRegion && targetReg !== userRegion) {
+          return false;
+        }
+      }
+      if (readIds.has(a.id)) return false;
+      const annTs = a.timestamp ? getTs(a.timestamp) : getTs(a.date);
+      return annTs > lastRead;
+    }).length;
+  }, [
+    announcementsList,
+    user?.uid,
+    profile?.lastAnnouncementReadAt,
+    profile?.readAnnouncementIds,
+    profile?.dismissedAnnouncementIds,
+    profile?.role,
+    profile?.region,
+  ]);
+
+  const totalUnreadBellCount =
+    (unreadNotifications?.length || 0) + unreadAnnouncementCount + unreadChatCount;
 
   const incomingRingingConv = useMemo(() => {
     if (!userConversations || !user?.uid || pathname === '/communication') return null;
@@ -341,8 +382,69 @@ export function Navbar() {
     router.push('/login');
   };
 
-  const bureauName = branding?.bureauName || 'FaydaTrack';
-  const logoUrl = branding?.logoUrl || DEFAULT_LOGO;
+  const bureauName = branding.bureauName || 'FaydaTrack';
+  const logoUrl = resolveSafeLogoUrl(branding.logoUrl);
+  const logoShapeClass = getLogoShapeClass(branding.logoShape);
+  const logoInnerShapeClass = getLogoInnerShapeClass(branding.logoShape);
+  const navStyle = branding.navStyle || 'floating-glass';
+  const mobileDockStyle = branding.mobileDockStyle || 'clay-dock';
+
+  const headerWrapperClass =
+    navStyle === 'docked-bar' || navStyle === 'minimal-line'
+      ? 'sticky top-0 z-50 w-full px-0 transition-all duration-300 print:hidden'
+      : 'sticky top-2.5 sm:top-3 z-50 w-full px-2.5 sm:px-5 lg:px-8 transition-all duration-300 print:hidden';
+
+  const headerInnerClass =
+    navStyle === 'clay-3d'
+      ? 'relative w-full max-w-7xl mx-auto flex h-14 sm:h-16 items-center justify-between px-3 sm:px-4 lg:px-5 rounded-[26px] clay-tab-bar gap-1.5 sm:gap-2.5 overflow-hidden'
+      : navStyle === 'docked-bar'
+        ? 'relative w-full flex h-14 sm:h-16 items-center justify-between px-4 sm:px-6 lg:px-8 bg-card/95 backdrop-blur-xl border-b border-border shadow-sm gap-1.5 sm:gap-2.5 overflow-hidden'
+        : navStyle === 'minimal-line'
+          ? 'relative w-full flex h-14 sm:h-16 items-center justify-between px-4 sm:px-6 lg:px-8 bg-background/95 backdrop-blur-md border-b border-border/80 gap-1.5 sm:gap-2.5 overflow-hidden'
+          : 'relative w-full max-w-7xl mx-auto flex h-14 sm:h-16 items-center justify-between px-2.5 sm:px-4 lg:px-5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-white/90 dark:border-slate-800 shadow-[0_14px_40px_rgba(15,23,42,0.07)] gap-1.5 sm:gap-2.5 overflow-hidden';
+
+  const desktopNavTrackClass =
+    navStyle === 'clay-3d'
+      ? 'flex items-center gap-0.5 xl:gap-1 p-1 rounded-2xl clay-tab-pill max-w-full overflow-hidden'
+      : navStyle === 'minimal-line'
+        ? 'flex items-center gap-1 xl:gap-2 max-w-full overflow-hidden'
+        : navStyle === 'docked-bar'
+          ? 'flex items-center gap-0.5 xl:gap-1 p-1 rounded-xl bg-muted/70 border border-border/70 max-w-full overflow-hidden'
+          : 'flex items-center gap-0.5 xl:gap-1 p-1 rounded-full bg-[#F4F5F8] dark:bg-slate-800/80 border border-slate-200/60 dark:border-slate-700/60 max-w-full overflow-hidden';
+
+  const getDesktopNavItemClass = (isActive: boolean) => {
+    if (navStyle === 'minimal-line') {
+      return cn(
+        'group relative flex items-center gap-1 xl:gap-1.5 px-2.5 xl:px-3 py-2 text-[11px] xl:text-[12px] border-b-2 transition-all duration-200 whitespace-nowrap min-w-0 shrink',
+        isActive
+          ? 'border-primary text-primary font-bold'
+          : 'border-transparent text-muted-foreground hover:text-foreground hover:border-border font-semibold'
+      );
+    }
+    if (navStyle === 'clay-3d') {
+      return cn(
+        'group relative flex items-center gap-1 xl:gap-1.5 px-2 xl:px-2.5 2xl:px-3 py-1.5 text-[11px] xl:text-[12px] rounded-xl transition-all duration-200 whitespace-nowrap min-w-0 shrink',
+        isActive
+          ? 'clay-tab-active text-primary font-bold'
+          : 'text-foreground/75 hover:text-primary font-semibold'
+      );
+    }
+    if (navStyle === 'docked-bar') {
+      return cn(
+        'group relative flex items-center gap-1 xl:gap-1.5 px-2 xl:px-2.5 2xl:px-3 py-1.5 text-[11px] xl:text-[12px] rounded-lg transition-all duration-200 whitespace-nowrap min-w-0 shrink',
+        isActive
+          ? 'bg-primary text-primary-foreground font-bold shadow-sm'
+          : 'text-foreground/80 hover:text-foreground hover:bg-background/80 font-semibold'
+      );
+    }
+    return cn(
+      'group relative flex items-center gap-1 xl:gap-1.5 px-2 xl:px-2.5 2xl:px-3 py-1.5 text-[11px] xl:text-[12px] rounded-full transition-all duration-200 whitespace-nowrap min-w-0 shrink',
+      isActive
+        ? 'bg-primary text-primary-foreground font-bold shadow-sm'
+        : 'text-foreground/80 hover:text-accent hover:bg-white/80 dark:hover:bg-white/[0.06] font-semibold'
+    );
+  };
+
   const userInitials = (profile?.fullName || user?.email || 'OF')
     .split(' ')
     .map((part) => part[0])
@@ -358,16 +460,19 @@ export function Navbar() {
 
   return (
     <TooltipProvider>
-      <header className="sticky top-2.5 sm:top-3 z-50 w-full px-2.5 sm:px-5 lg:px-8 transition-all duration-300 print:hidden">
-        <div className="relative w-full max-w-7xl mx-auto flex h-14 sm:h-16 items-center justify-between px-2.5 sm:px-4 lg:px-5 rounded-full bg-white/95 dark:bg-slate-900/95 backdrop-blur-xl border border-white/90 dark:border-slate-800 shadow-[0_14px_40px_rgba(15,23,42,0.07)] gap-1.5 sm:gap-2.5 overflow-hidden">
+      <header className={headerWrapperClass}>
+        <div className={headerInnerClass}>
           {/* Left Brand & Desktop Navigation Group */}
           <div className="flex items-center gap-1.5 sm:gap-2.5 xl:gap-3.5 min-w-0 flex-1 overflow-hidden">
             <Link
               href={user ? (isAdmin ? '/admin' : '/dashboard') : '/'}
               className="flex items-center gap-1.5 sm:gap-2 pr-0.5 group shrink-0"
             >
-              <div className="relative h-8 w-8 sm:h-9 sm:w-9 overflow-hidden rounded-xl bg-[#F4F5F8] dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 p-1 transition-all duration-300 group-hover:scale-105 shrink-0">
-                <div className="relative h-full w-full overflow-hidden rounded-lg">
+              <div className={cn(
+                "relative h-8 w-8 sm:h-9 sm:w-9 overflow-hidden bg-[#F4F5F8] dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 p-1 transition-all duration-300 group-hover:scale-105 shrink-0",
+                logoShapeClass
+              )}>
+                <div className={cn("relative h-full w-full overflow-hidden", logoInnerShapeClass)}>
                   <Image
                     src={logoUrl}
                     alt={bureauName}
@@ -378,14 +483,14 @@ export function Navbar() {
                   />
                 </div>
               </div>
-              <span className="text-[14px] sm:text-[16px] xl:text-[17px] font-extrabold tracking-[-0.03em] text-[#0B1238] dark:text-white truncate max-w-[92px] sm:max-w-[130px] xl:max-w-[145px] leading-tight">
+              <span className="text-[14px] sm:text-[16px] xl:text-[17px] font-extrabold tracking-[-0.03em] text-foreground truncate max-w-[92px] sm:max-w-[130px] xl:max-w-[145px] leading-tight">
                 {bureauName}
               </span>
             </Link>
 
             {user ? (
               <nav className="hidden lg:flex items-center justify-center min-w-0 flex-1 py-1 overflow-hidden">
-                <div className="flex items-center gap-0.5 xl:gap-1 p-1 rounded-full bg-[#F4F5F8] dark:bg-slate-800/80 border border-slate-200/60 dark:border-slate-700/60 max-w-full overflow-hidden">
+                <div className={desktopNavTrackClass}>
                   {PRIMARY_NAV.map((item) => {
                     const isActive = pathname === item.href;
 
@@ -394,24 +499,21 @@ export function Navbar() {
                         key={item.href}
                         href={item.href}
                         title={item.name}
-                        className={cn(
-                          "group relative flex items-center gap-1 xl:gap-1.5 px-2 xl:px-2.5 2xl:px-3 py-1.5 text-[11px] xl:text-[12px] rounded-full transition-all duration-200 whitespace-nowrap min-w-0 shrink",
-                          isActive
-                            ? "bg-[#0B1238] dark:bg-[#EC4899] text-white font-bold shadow-sm"
-                            : "text-[#1D2549] dark:text-slate-300 hover:text-[#EC4899] dark:hover:text-white hover:bg-white/80 dark:hover:bg-white/[0.06] font-semibold"
-                        )}
+                        className={getDesktopNavItemClass(isActive)}
                       >
                         <item.icon
                           className={cn(
                             "h-3.5 w-3.5 shrink-0 transition-transform duration-200",
                             isActive
-                              ? "text-[#EC4899] dark:text-white"
-                              : "text-slate-400 dark:text-slate-400 group-hover:text-[#EC4899]"
+                              ? navStyle === 'minimal-line' || navStyle === 'clay-3d'
+                                ? "text-primary"
+                                : "text-accent dark:text-primary-foreground"
+                              : "text-slate-400 dark:text-slate-400 group-hover:text-accent"
                           )}
                         />
                         <span className="max-w-[74px] xl:max-w-[104px] 2xl:max-w-[132px] truncate">{item.name}</span>
                         {item.href === '/communication' && unreadChatCount > 0 && (
-                          <span className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-[#EC4899] text-white text-[9.5px] font-black tabular-nums shadow-sm shrink-0">
+                          <span className="inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-accent text-accent-foreground text-[9.5px] font-black tabular-nums shadow-sm shrink-0">
                             {formatNumber(unreadChatCount)}
                           </span>
                         )}
@@ -427,18 +529,18 @@ export function Navbar() {
                         type="button"
                         title={t('nav.bureauHub')}
                         className={cn(
-                          "group relative flex items-center gap-1 xl:gap-1.5 px-2 xl:px-2.5 2xl:px-3 py-1.5 text-[11px] xl:text-[12px] rounded-full transition-all duration-200 whitespace-nowrap min-w-0 shrink cursor-pointer focus:outline-none",
-                          isDesktopSecondaryActive
-                            ? "bg-[#0B1238] dark:bg-[#EC4899] text-white font-bold shadow-sm"
-                            : "text-[#1D2549] dark:text-slate-300 hover:text-[#EC4899] dark:hover:text-white hover:bg-white/80 dark:hover:bg-white/[0.06] font-semibold"
+                          getDesktopNavItemClass(isDesktopSecondaryActive),
+                          "cursor-pointer focus:outline-none"
                         )}
                       >
                         <ClipboardList
                           className={cn(
                             "h-3.5 w-3.5 shrink-0",
                             isDesktopSecondaryActive
-                              ? "text-[#EC4899] dark:text-white"
-                              : "text-slate-400 group-hover:text-[#EC4899]"
+                              ? navStyle === 'minimal-line' || navStyle === 'clay-3d'
+                                ? "text-primary"
+                                : "text-accent dark:text-primary-foreground"
+                              : "text-slate-400 group-hover:text-accent"
                           )}
                         />
                         <span className="max-w-[74px] xl:max-w-[104px] 2xl:max-w-[132px] truncate">
@@ -466,19 +568,19 @@ export function Navbar() {
                               className={cn(
                                 "rounded-xl text-[13px] font-medium cursor-pointer py-2.5 px-3 transition-all duration-200 focus:bg-white/70 dark:focus:bg-white/10",
                                 activeSub
-                                  ? "glass-nav-item-active font-semibold text-[#0B1238] dark:text-white"
-                                  : "text-slate-600 dark:text-slate-300 hover:text-[#0B1238] dark:hover:text-white"
+                                  ? "glass-nav-item-active font-semibold text-foreground"
+                                  : "text-slate-600 dark:text-slate-300 hover:text-foreground"
                               )}
                             >
                               <item.icon
                                 className={cn(
                                   "mr-2.5 h-4 w-4 shrink-0 transition-colors",
-                                  activeSub ? "text-[#EC4899]" : "text-slate-400 dark:text-slate-500"
+                                  activeSub ? "text-accent" : "text-slate-400 dark:text-slate-500"
                                 )}
                               />
                               <span className="flex-1 truncate">{item.name}</span>
                               {activeSub && (
-                                <span className="h-1.5 w-1.5 rounded-full bg-[#EC4899] shrink-0" />
+                                <span className="h-1.5 w-1.5 rounded-full bg-accent shrink-0" />
                               )}
                             </DropdownMenuItem>
                           );
@@ -489,7 +591,7 @@ export function Navbar() {
                 </div>
               </nav>
             ) : (
-              <nav className="hidden lg:flex items-center justify-center gap-2.5 xl:gap-5 min-w-0 flex-1 mx-2 text-[11.5px] xl:text-[13px] font-semibold text-[#1D2549] dark:text-slate-200 overflow-hidden">
+              <nav className="hidden lg:flex items-center justify-center gap-2.5 xl:gap-5 min-w-0 flex-1 mx-2 text-[11.5px] xl:text-[13px] font-semibold text-foreground/85 overflow-hidden">
                 {PUBLIC_NAV.map((item) => (
                   <Link
                     key={item.href}
@@ -498,8 +600,8 @@ export function Navbar() {
                     className={cn(
                       "transition-colors whitespace-nowrap min-w-0 shrink max-w-[92px] xl:max-w-[130px] 2xl:max-w-[155px] truncate",
                       pathname === item.href
-                        ? "text-[#EC4899] font-bold"
-                        : "hover:text-[#EC4899]"
+                        ? "text-accent font-bold"
+                        : "hover:text-accent"
                     )}
                   >
                     {item.name}
@@ -548,8 +650,10 @@ export function Navbar() {
                   )}
                 >
                   <Bell className="h-[15px] w-[15px] sm:h-[16px] sm:w-[16px]" />
-                  {((unreadNotifications && unreadNotifications.length > 0) || unreadChatCount > 0) && (
-                    <span className="absolute top-1.5 right-1.5 h-2 w-2 bg-[#EC4899] rounded-full ring-2 ring-white dark:ring-slate-900" />
+                  {totalUnreadBellCount > 0 && (
+                    <span className="absolute -top-1 -right-1 inline-flex items-center justify-center min-w-[16px] h-[16px] px-1 rounded-full bg-[#EC4899] text-white text-[9px] font-black tabular-nums ring-2 ring-white dark:ring-slate-900">
+                      {formatNumber(totalUnreadBellCount)}
+                    </span>
                   )}
                 </Link>
               </>
@@ -724,8 +828,11 @@ export function Navbar() {
                   >
                     <SheetHeader className="p-5 sm:p-6 border-b border-slate-200/70 dark:border-slate-800 bg-white/60 dark:bg-slate-900/60">
                       <div className="flex items-center gap-3">
-                        <div className="relative h-9 w-9 overflow-hidden rounded-xl bg-[#F4F5F8] dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 p-1 shrink-0">
-                          <div className="relative h-full w-full overflow-hidden rounded-lg">
+                        <div className={cn(
+                          "relative h-9 w-9 overflow-hidden bg-[#F4F5F8] dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 p-1 shrink-0",
+                          logoShapeClass
+                        )}>
+                          <div className={cn("relative h-full w-full overflow-hidden", logoInnerShapeClass)}>
                             <Image
                               src={logoUrl}
                               alt={bureauName}
@@ -865,17 +972,29 @@ export function Navbar() {
         </div>
       )}
 
-      {/* High-Fidelity Mobile & Tablet Floating Claymorphic Tab Dock */}
+      {/* High-Fidelity Mobile & Tablet Bottom Tab Dock (Live Style from Branding Studio) */}
       {user && (
         <nav
           className={cn(
-            "lg:hidden fixed bottom-4 left-4 right-4 z-50 transition-all duration-500 ease-in-out print:hidden",
+            "lg:hidden fixed z-50 transition-all duration-500 ease-in-out print:hidden",
+            mobileDockStyle === 'edge-bar'
+              ? "bottom-0 left-0 right-0"
+              : "bottom-4 left-4 right-4",
             isNavVisible
               ? "translate-y-0 opacity-100"
               : "translate-y-[150%] opacity-0 pointer-events-none"
           )}
         >
-          <div className="relative h-[80px] w-full max-w-lg mx-auto clay-tab-bar rounded-[32px] flex items-center justify-around px-2 sm:px-3 pb-2">
+          <div
+            className={cn(
+              "relative flex items-center justify-around px-2 sm:px-3 transition-all duration-300",
+              mobileDockStyle === 'edge-bar'
+                ? "h-[68px] w-full bg-card/95 backdrop-blur-xl border-t border-border shadow-[0_-8px_24px_rgba(15,23,42,0.08)]"
+                : mobileDockStyle === 'floating-pill'
+                  ? "h-[68px] w-full max-w-lg mx-auto glass-mobile-dock rounded-full px-3"
+                  : "h-[80px] w-full max-w-lg mx-auto clay-tab-bar rounded-[32px] pb-2"
+            )}
+          >
             {MOBILE_NAV.map((item) => {
               const isActive = pathname === item.href;
               return (
@@ -886,16 +1005,32 @@ export function Navbar() {
                   className="flex-1 min-w-0 h-full flex flex-col items-center justify-center relative group px-0.5"
                 >
                   {isActive ? (
-                    <div className="flex flex-col items-center justify-center w-full h-full min-w-0">
-                      <div className="relative -mt-7 p-1.5 rounded-2xl clay-tab-pill transition-all duration-300">
-                        <div className="h-11 w-13 px-3.5 clay-tab-active rounded-xl flex items-center justify-center text-[#0B1238] dark:text-[#EC4899]">
-                          <item.icon className="h-6 w-6 transition-transform duration-300 scale-105" strokeWidth={2.4} />
+                    mobileDockStyle === 'clay-dock' ? (
+                      <div className="flex flex-col items-center justify-center w-full h-full min-w-0">
+                        <div className="relative -mt-7 p-1.5 rounded-2xl clay-tab-pill transition-all duration-300">
+                          <div className="h-11 w-13 px-3.5 clay-tab-active rounded-xl flex items-center justify-center text-primary">
+                            <item.icon className="h-6 w-6 transition-transform duration-300 scale-105" strokeWidth={2.4} />
+                          </div>
                         </div>
+                        <span className="text-[9.5px] font-black uppercase tracking-wider text-foreground mt-1 leading-none max-w-full truncate px-1">
+                          {item.name}
+                        </span>
                       </div>
-                      <span className="text-[9.5px] font-black uppercase tracking-wider text-[#0B1238] dark:text-white mt-1 leading-none max-w-full truncate px-1">
-                        {item.name}
-                      </span>
-                    </div>
+                    ) : mobileDockStyle === 'floating-pill' ? (
+                      <div className="flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-full bg-primary text-primary-foreground shadow-sm min-w-0 max-w-full">
+                        <item.icon className="h-4 w-4 shrink-0" strokeWidth={2.4} />
+                        <span className="text-[8.5px] font-bold uppercase tracking-wider max-w-full truncate">
+                          {item.name}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center gap-1 h-full w-full border-t-2 border-primary text-primary min-w-0 px-1">
+                        <item.icon className="h-5 w-5 shrink-0" strokeWidth={2.4} />
+                        <span className="text-[9px] font-extrabold uppercase tracking-wider max-w-full truncate">
+                          {item.name}
+                        </span>
+                      </div>
+                    )
                   ) : (
                     <div className="flex flex-col items-center justify-center gap-1 h-12 w-full rounded-2xl text-slate-500 dark:text-slate-400 group-hover:text-slate-800 dark:group-hover:text-slate-200 group-hover:bg-white/60 dark:group-hover:bg-white/[0.06] transition-all duration-300 active:scale-95 min-w-0 px-1">
                       <item.icon className="h-5 w-5 shrink-0" strokeWidth={2.2} />
@@ -917,16 +1052,32 @@ export function Navbar() {
                   className="flex-1 min-w-0 h-full flex flex-col items-center justify-center relative group cursor-pointer focus:outline-none px-0.5"
                 >
                   {isSheetOpen || isSecondaryActive ? (
-                    <div className="flex flex-col items-center justify-center w-full h-full min-w-0">
-                      <div className="relative -mt-7 p-1.5 rounded-2xl clay-tab-pill transition-all duration-300">
-                        <div className="h-11 w-13 px-3.5 clay-tab-active rounded-xl flex items-center justify-center text-[#0B1238] dark:text-[#EC4899]">
-                          <MoreHorizontal className="h-6 w-6 transition-transform duration-300 scale-105" strokeWidth={2.4} />
+                    mobileDockStyle === 'clay-dock' ? (
+                      <div className="flex flex-col items-center justify-center w-full h-full min-w-0">
+                        <div className="relative -mt-7 p-1.5 rounded-2xl clay-tab-pill transition-all duration-300">
+                          <div className="h-11 w-13 px-3.5 clay-tab-active rounded-xl flex items-center justify-center text-primary">
+                            <MoreHorizontal className="h-6 w-6 transition-transform duration-300 scale-105" strokeWidth={2.4} />
+                          </div>
                         </div>
+                        <span className="text-[9.5px] font-black uppercase tracking-wider text-foreground mt-1 leading-none max-w-full truncate px-1">
+                          {t('nav.more')}
+                        </span>
                       </div>
-                      <span className="text-[9.5px] font-black uppercase tracking-wider text-[#0B1238] dark:text-white mt-1 leading-none max-w-full truncate px-1">
-                        {t('nav.more')}
-                      </span>
-                    </div>
+                    ) : mobileDockStyle === 'floating-pill' ? (
+                      <div className="flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-full bg-primary text-primary-foreground shadow-sm min-w-0 max-w-full">
+                        <MoreHorizontal className="h-4 w-4 shrink-0" strokeWidth={2.4} />
+                        <span className="text-[8.5px] font-bold uppercase tracking-wider max-w-full truncate">
+                          {t('nav.more')}
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="flex flex-col items-center justify-center gap-1 h-full w-full border-t-2 border-primary text-primary min-w-0 px-1">
+                        <MoreHorizontal className="h-5 w-5 shrink-0" strokeWidth={2.4} />
+                        <span className="text-[9px] font-extrabold uppercase tracking-wider max-w-full truncate">
+                          {t('nav.more')}
+                        </span>
+                      </div>
+                    )
                   ) : (
                     <div className="flex flex-col items-center justify-center gap-1 h-12 w-full rounded-2xl text-slate-500 dark:text-slate-400 group-hover:text-slate-800 dark:group-hover:text-slate-200 group-hover:bg-white/60 dark:group-hover:bg-white/[0.06] transition-all duration-300 active:scale-95 min-w-0 px-1">
                       <MoreHorizontal className="h-5 w-5 shrink-0" strokeWidth={2.2} />
@@ -1006,8 +1157,10 @@ export function Navbar() {
               </SheetContent>
             </Sheet>
 
-            {/* Bottom Home Indicator Pill */}
-            <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 w-24 h-1 bg-slate-300/70 dark:bg-white/15 rounded-full pointer-events-none" />
+            {/* Bottom Home Indicator Pill (Clay Dock only) */}
+            {mobileDockStyle === 'clay-dock' && (
+              <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 w-24 h-1 bg-slate-300/70 dark:bg-white/15 rounded-full pointer-events-none" />
+            )}
           </div>
         </nav>
       )}

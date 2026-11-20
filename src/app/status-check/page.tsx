@@ -24,7 +24,7 @@ import {
   FastForward,
   AlertTriangle,
 } from 'lucide-react';
-import { cn } from '@/lib/utils';
+import { cn, safeParseDate } from '@/lib/utils';
 import Link from 'next/link';
 import { Checkbox } from '@/components/ui/checkbox';
 import { TablePagination } from '@/components/ui/table-pagination';
@@ -73,7 +73,7 @@ function StatusCheckContent() {
   const { t, formatNumber } = useTranslation();
   const router = useRouter();
   const searchParams = useSearchParams();
-  const urlRid = searchParams.get('id') || '';
+  const urlRid = searchParams.get('id') || searchParams.get('rid') || '';
   const urlInstitution = searchParams.get('institution') || '';
   const urlStatus = searchParams.get('status') || '';
 
@@ -184,8 +184,8 @@ function StatusCheckContent() {
       const instName = (reg.institutionName || rInst(reg)).trim();
       const q = searchTerm.toLowerCase();
       const matchesSearch =
-        reg.applicantName.toLowerCase().includes(q) ||
-        reg.id.toLowerCase().includes(q) ||
+        (reg.applicantName || '').toLowerCase().includes(q) ||
+        (reg.id || '').toLowerCase().includes(q) ||
         (reg.phone || '').toLowerCase().includes(q) ||
         instName.toLowerCase().includes(q);
 
@@ -203,12 +203,16 @@ function StatusCheckContent() {
       let matchesDate = true;
       if (selectedDate) {
         try {
-          const regDate = new Date(reg.submissionDate);
-          const filterDate = new Date(selectedDate);
-          matchesDate = isWithinInterval(regDate, {
-            start: startOfDay(filterDate),
-            end: endOfDay(filterDate),
-          });
+          const regDate = safeParseDate(reg.submissionDate);
+          const filterDate = safeParseDate(selectedDate);
+          if (regDate && filterDate) {
+            matchesDate = isWithinInterval(regDate, {
+              start: startOfDay(filterDate),
+              end: endOfDay(filterDate),
+            });
+          } else {
+            matchesDate = false;
+          }
         } catch {
           matchesDate = true;
         }
@@ -342,7 +346,8 @@ function StatusCheckContent() {
   };
 
   const commitStatusUpdate = (newStatus: RegistrationStatus, customReason?: string) => {
-    if (!db || !activeRegistration || !user || !profile) return;
+    if (!db || !activeRegistration || !user) return;
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const currentId = activeRegistration.id;
     const currentApplicant = activeRegistration.applicantName;
@@ -367,7 +372,7 @@ function StatusCheckContent() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'STATUS_UPDATE',
       currentId,
       `Verification Terminal: Changed status for ${currentApplicant} to ${newStatus}${reasonNote}.`
@@ -415,7 +420,8 @@ function StatusCheckContent() {
   };
 
   const handleBulkStatusUpdate = (newStatus: RegistrationStatus) => {
-    if (!db || !user || !profile || selectedIds.size === 0) return;
+    if (!db || !user || selectedIds.size === 0) return;
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
     setIsUpdating(true);
     const nowIso = new Date().toISOString();
 
@@ -429,7 +435,7 @@ function StatusCheckContent() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'STATUS_UPDATE',
       'bulk_verification',
       `Verification Terminal: Bulk updated ${selectedIds.size} records to ${newStatus}.`
@@ -1043,20 +1049,20 @@ function StatusCheckContent() {
         open={Boolean(pendingStatusWithReason)}
         onOpenChange={(o) => !o && setPendingStatusWithReason(null)}
       >
-        <DialogContent className="sm:max-w-[460px] rounded-3xl p-0 overflow-hidden">
-          <DialogHeader className="p-6 border-b bg-muted/20">
-            <DialogTitle className="text-base font-black uppercase tracking-tight flex items-center gap-2 text-rose-600 dark:text-rose-400">
+        <DialogContent className="sm:max-w-[460px] rounded-2xl sm:rounded-3xl p-0">
+          <DialogHeader className="p-4 sm:p-6 border-b bg-muted/20 text-left">
+            <DialogTitle className="text-sm sm:text-base font-black uppercase tracking-tight flex items-center gap-2 text-rose-600 dark:text-rose-400 pr-6">
               <AlertTriangle className="h-5 w-5 shrink-0" />
-              {t('statusCheck.specifyReasonTitle', { status: localizedPendingStatus })}
+              <span className="break-words">{t('statusCheck.specifyReasonTitle', { status: localizedPendingStatus })}</span>
             </DialogTitle>
-            <DialogDescription className="text-xs text-muted-foreground">
+            <DialogDescription className="text-xs text-muted-foreground break-words">
               {t('statusCheck.specifyReasonDesc', {
                 name: activeRegistration?.applicantName || '',
                 status: localizedPendingStatus,
               })}
             </DialogDescription>
           </DialogHeader>
-          <div className="p-6 space-y-4">
+          <div className="p-4 sm:p-6 space-y-4">
             <div className="space-y-2">
               <Label className="text-[10px] font-black uppercase tracking-wider text-muted-foreground">
                 {t('statusCheck.quickSelectReason')}
@@ -1068,7 +1074,7 @@ function StatusCheckContent() {
                     type="button"
                     onClick={() => setRejectionReasonInput(preset)}
                     className={cn(
-                      'px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer',
+                      'px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-all cursor-pointer text-left',
                       rejectionReasonInput === preset
                         ? 'bg-rose-500/15 border-rose-500/40 text-rose-600 dark:text-rose-400'
                         : 'bg-muted/40 border-border text-muted-foreground hover:text-foreground'
@@ -1092,12 +1098,12 @@ function StatusCheckContent() {
               />
             </div>
           </div>
-          <DialogFooter className="p-5 bg-muted/20 border-t flex items-center justify-end gap-2">
+          <DialogFooter className="p-4 sm:p-5 bg-muted/20 border-t flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2">
             <Button
               type="button"
               variant="outline"
               onClick={() => setPendingStatusWithReason(null)}
-              className="rounded-xl text-xs font-bold"
+              className="w-full sm:w-auto rounded-xl text-xs font-bold h-10"
             >
               {t('common.cancel')}
             </Button>
@@ -1105,7 +1111,7 @@ function StatusCheckContent() {
               type="button"
               variant="destructive"
               onClick={handleConfirmStatusWithReason}
-              className="rounded-xl text-xs font-bold"
+              className="w-full sm:w-auto rounded-xl text-xs font-bold h-10"
             >
               {t('statusCheck.confirmStatusBtn', { status: localizedPendingStatus })}
             </Button>

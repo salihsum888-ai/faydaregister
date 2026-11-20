@@ -3,6 +3,7 @@ import type {NextConfig} from 'next';
 
 const nextConfig: NextConfig = {
   output: process.env.VERCEL ? undefined : 'standalone',
+  distDir: !process.env.VERCEL && process.env.NODE_ENV === 'production' ? '.next-build' : '.next',
   serverExternalPackages: [
     'genkit',
     '@genkit-ai/core',

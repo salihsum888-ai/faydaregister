@@ -49,7 +49,7 @@ import {
 } from '@/components/ui/table';
 import { useToast } from '@/hooks/use-toast';
 import { format } from 'date-fns';
-import { cn } from '@/lib/utils';
+import { cn, safeFormatDate, safeTimeMs } from '@/lib/utils';
 import { useFirestore, useCollection, useMemoFirebase, useUser, useDoc } from '@/firebase';
 import { collection, query, where, serverTimestamp, doc } from 'firebase/firestore';
 import { 
@@ -180,12 +180,12 @@ export default function DailyRegistrationsPage() {
         if (!searchTerm.trim()) return true;
         const q = searchTerm.toLowerCase();
         return (
-          item.date.includes(q) || 
-          item.remarks?.toLowerCase().includes(q) ||
+          (item.date || '').includes(q) || 
+          (item.remarks || '').toLowerCase().includes(q) ||
           split.instName.toLowerCase().includes(q)
         );
       })
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      .sort((a, b) => safeTimeMs(b.date) - safeTimeMs(a.date));
   }, [rawHistory, searchTerm, filterType]);
 
   // Summary KPIs across all daily reports
@@ -261,7 +261,7 @@ export default function DailyRegistrationsPage() {
   const form = useForm<DailyReportValues>({
     resolver: zodResolver(dailyReportSchema),
     defaultValues: {
-      date: new Date().toISOString().split('T')[0],
+      date: format(new Date(), 'yyyy-MM-dd'),
       ethioCount: 0,
       safaricomCount: 0,
       remarks: '',
@@ -285,11 +285,7 @@ export default function DailyRegistrationsPage() {
   const dateIndividualBreakdown = useMemo(() => {
     if (!rawRegistrations || !selectedDate) return null;
     const onDate = rawRegistrations.filter((r) => {
-      try {
-        return new Date(r.submissionDate).toISOString().split('T')[0] === selectedDate;
-      } catch {
-        return false;
-      }
+      return safeFormatDate(r.submissionDate, 'yyyy-MM-dd', '') === selectedDate;
     });
     if (onDate.length === 0) return null;
     const schoolRegs = onDate.filter((r) =>
@@ -441,7 +437,7 @@ export default function DailyRegistrationsPage() {
 
       setEmptyNumericFields({});
       form.reset({
-        date: new Date().toISOString().split('T')[0],
+        date: format(new Date(), 'yyyy-MM-dd'),
         ethioCount: 0,
         safaricomCount: 0,
         remarks: '',
@@ -499,7 +495,7 @@ export default function DailyRegistrationsPage() {
         setEditingId(null);
         setEmptyNumericFields({});
         form.reset({
-          date: new Date().toISOString().split('T')[0],
+          date: format(new Date(), 'yyyy-MM-dd'),
           ethioCount: 0,
           safaricomCount: 0,
           remarks: '',
@@ -535,7 +531,7 @@ export default function DailyRegistrationsPage() {
     setEditingId(null);
     setEmptyNumericFields({});
     form.reset({
-      date: new Date().toISOString().split('T')[0],
+      date: format(new Date(), 'yyyy-MM-dd'),
       ethioCount: 0,
       safaricomCount: 0,
       remarks: '',
@@ -726,7 +722,7 @@ export default function DailyRegistrationsPage() {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         <section className="lg:col-span-1">
           <Card className={cn(
-            "rounded-[24px] sticky top-24 transition-all duration-300",
+            "rounded-[24px] lg:sticky lg:top-24 transition-all duration-300",
             editingId && "ring-2 ring-primary/40"
           )}>
             <CardHeader>
@@ -809,7 +805,7 @@ export default function DailyRegistrationsPage() {
                     </div>
                   )}
 
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <FormField
                       control={form.control}
                       name="ethioCount"
@@ -987,7 +983,7 @@ export default function DailyRegistrationsPage() {
                             </span>
                           </div>
 
-                          <div className="grid grid-cols-2 gap-3">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                             <FormField
                               control={form.control}
                               name="studentCount"
@@ -1394,16 +1390,16 @@ export default function DailyRegistrationsPage() {
       </div>
 
       <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent className="rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0 overflow-hidden mx-4">
-          <div className="p-10 text-center space-y-6">
-             <div className="mx-auto bg-destructive/10 p-5 rounded-2xl w-fit">
-              {isDeleting ? <Loader2 className="h-10 w-10 text-destructive animate-spin" /> : <Trash2 className="h-10 w-10 text-destructive" />}
+        <AlertDialogContent className="rounded-3xl sm:rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0">
+          <div className="p-5 sm:p-8 text-center space-y-4 sm:space-y-6">
+             <div className="mx-auto bg-destructive/10 p-4 sm:p-5 rounded-2xl w-fit">
+              {isDeleting ? <Loader2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive animate-spin" /> : <Trash2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive" />}
             </div>
             <div className="space-y-2">
-              <AlertDialogTitle className="text-2xl font-black text-foreground tracking-tighter uppercase leading-none">
+              <AlertDialogTitle className="text-xl sm:text-2xl font-black text-foreground tracking-tighter uppercase leading-tight">
                 {isDeleting ? t.dailyReport.deleteDeletingTitle : t.dailyReport.deleteTitle}
               </AlertDialogTitle>
-              <AlertDialogDescription className="text-sm text-muted-foreground leading-relaxed font-medium">
+              <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground leading-relaxed font-medium break-words">
                 {isDeleting 
                   ? t.dailyReport.deleteDeletingDesc
                   : t.dailyReport.deleteDesc.replace(
@@ -1420,18 +1416,18 @@ export default function DailyRegistrationsPage() {
               </AlertDialogDescription>
             </div>
           </div>
-          <AlertDialogFooter className="bg-muted/30 p-6 flex-col sm:flex-col gap-3">
+          <AlertDialogFooter className="bg-muted/30 p-4 sm:p-6 flex-col sm:flex-col gap-2.5">
             <AlertDialogAction 
               onClick={(e) => { e.preventDefault(); confirmDelete(); }} 
               disabled={isDeleting}
-              className="w-full h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl shadow-destructive/10 active:scale-[0.98] transition-all"
+              className="w-full h-12 sm:h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest text-xs rounded-2xl shadow-xl shadow-destructive/10 active:scale-[0.98] transition-all"
             >
               {isDeleting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : t.dailyReport.confirmDeleteBtn}
             </AlertDialogAction>
             {!isDeleting && (
               <AlertDialogCancel 
                 onClick={() => setReportToDelete(null)} 
-                className="w-full h-12 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card"
+                className="w-full h-11 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card"
               >
                 {t.dailyReport.abortDeleteBtn}
               </AlertDialogCancel>

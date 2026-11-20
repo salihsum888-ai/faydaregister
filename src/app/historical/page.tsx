@@ -54,9 +54,9 @@ import {
   SelectValue 
 } from '@/components/ui/select';
 import { useToast } from '@/hooks/use-toast';
-import { cn } from '@/lib/utils';
+import { cn, commitBatchOperations } from '@/lib/utils';
 import { useFirestore, useCollection, useMemoFirebase, useUser, useDoc } from '@/firebase';
-import { collection, query, where, serverTimestamp, doc, writeBatch } from 'firebase/firestore';
+import { collection, query, where, serverTimestamp, doc } from 'firebase/firestore';
 import { setDocumentNonBlocking, deleteDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { MonthlySummary, UserProfile } from '@/lib/types';
 import {
@@ -145,14 +145,14 @@ export default function HistoricalDataPage() {
     if (!rawHistory) return [];
     return [...rawHistory]
       .filter(item => {
-        const label = `${item.month} ${item.year}`.toLowerCase();
+        const label = `${item.month || ''} ${item.year || ''}`.toLowerCase();
         const matchesSearch = !searchTerm || label.includes(searchTerm.toLowerCase());
         const matchesYear = yearFilter === 'all' || item.year === yearFilter;
         return matchesSearch && matchesYear;
       })
       .sort((a, b) => {
-        const yearA = parseInt(a.year);
-        const yearB = parseInt(b.year);
+        const yearA = parseInt(a.year, 10) || 0;
+        const yearB = parseInt(b.year, 10) || 0;
         if (yearA !== yearB) return yearB - yearA;
         return MONTHS.indexOf(b.month) - MONTHS.indexOf(a.month);
       });
@@ -189,15 +189,13 @@ export default function HistoricalDataPage() {
     const actorName = profile?.fullName || user.displayName || user.email?.split('@')[0] || 'Official';
     
     setIsBulkProcessing(true);
-    const batch = writeBatch(db);
     const count = selectedIds.size;
-
-    selectedIds.forEach(id => {
+    const ops = Array.from(selectedIds).map((id) => (batch: import('firebase/firestore').WriteBatch) => {
       batch.delete(doc(db, 'monthly_summaries', id));
     });
 
     try {
-      await batch.commit();
+      await commitBatchOperations(db, ops);
       
       logAuditAction(
         db,
@@ -282,8 +280,8 @@ export default function HistoricalDataPage() {
     setEditingId(entry.id);
     setMonth(entry.month);
     setYear(entry.year);
-    setEthio(entry.ethio.toString());
-    setSafaricom(entry.safaricom.toString());
+    setEthio((entry.ethio || 0).toString());
+    setSafaricom((entry.safaricom || 0).toString());
     setProcessed((entry.processed || 0).toString());
     setProcessing((entry.processing || 0).toString());
     setRejected((entry.rejected || 0).toString());
@@ -383,10 +381,10 @@ export default function HistoricalDataPage() {
     doc.text(`${actorName} | ${history.length} | ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 22);
 
     const rows = history.map(h => [
-      `${h.month} ${h.year}`,
-      h.ethio.toLocaleString(),
-      h.safaricom.toLocaleString(),
-      h.total.toLocaleString(),
+      `${h.month || ''} ${h.year || ''}`,
+      (h.ethio || 0).toLocaleString(),
+      (h.safaricom || 0).toLocaleString(),
+      (h.total || 0).toLocaleString(),
       (h.processed || 0).toLocaleString(),
       (h.rejected || 0).toLocaleString(),
       (h.failed || 0).toLocaleString()
@@ -435,13 +433,13 @@ export default function HistoricalDataPage() {
                 <Plus className="mr-2 h-4 w-4" /> {t.historicalPage.archiveDataBtn}
               </Button>
             </DialogTrigger>
-            <DialogContent className="sm:max-w-2xl p-0 overflow-hidden rounded-[32px] border-none shadow-2xl bg-popover max-h-[90vh] overflow-y-auto">
-              <DialogHeader className="p-8 border-b border-border bg-muted/30">
-                <DialogTitle className="text-xl font-black text-foreground uppercase tracking-tighter">
+            <DialogContent className="sm:max-w-2xl p-0 overflow-hidden rounded-[24px] sm:rounded-[32px] border-none shadow-2xl bg-popover max-h-[90dvh] overflow-y-auto">
+              <DialogHeader className="p-5 sm:p-8 border-b border-border bg-muted/30">
+                <DialogTitle className="text-lg sm:text-xl font-black text-foreground uppercase tracking-tighter pr-6">
                   {editingId ? t.historicalPage.modifyEntryTitle : t.historicalPage.newEntryTitle}
                 </DialogTitle>
               </DialogHeader>
-              <form onSubmit={handleAddData} className="p-8 space-y-8 bg-card">
+              <form onSubmit={handleAddData} className="p-5 sm:p-8 space-y-5 sm:space-y-8 bg-card">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
                   <div className="space-y-2">
                     <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest ml-1">{t.historicalPage.reportingMonthLabel}</Label>
@@ -497,7 +495,7 @@ export default function HistoricalDataPage() {
                     <h3 className="text-[10px] font-black uppercase text-muted-foreground tracking-[0.2em]">{t.historicalPage.operationalBreakdownTitle}</h3>
                     <span className="text-[9px] font-bold text-muted-foreground/40 uppercase hidden sm:inline">{t.historicalPage.detailedDataLabel}</span>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
                     <StatusField label={t.common.statusProcessed} value={processed} onChange={setProcessed} color="emerald" />
                     <StatusField label={t.common.statusProcessing} value={processing} onChange={setProcessing} color="blue" />
                     <StatusField label={t.common.statusPendingReview} value={pendingReview} onChange={setPendingReview} color="amber" />
@@ -759,16 +757,16 @@ export default function HistoricalDataPage() {
 
       {/* Professional Deletion Protocol */}
       <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent className="rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0 overflow-hidden mx-4">
-          <div className="p-10 text-center space-y-6">
-            <div className="mx-auto bg-destructive/10 p-5 rounded-2xl w-fit">
-              {isDeleting ? <Loader2 className="h-10 w-10 text-destructive animate-spin" /> : <Trash2 className="h-10 w-10 text-destructive" />}
+        <AlertDialogContent className="rounded-3xl sm:rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0">
+          <div className="p-5 sm:p-8 text-center space-y-4 sm:space-y-6">
+            <div className="mx-auto bg-destructive/10 p-4 sm:p-5 rounded-2xl w-fit">
+              {isDeleting ? <Loader2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive animate-spin" /> : <Trash2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive" />}
             </div>
             <div className="space-y-2">
-              <AlertDialogTitle className="text-2xl font-black text-foreground tracking-tighter uppercase leading-none">
+              <AlertDialogTitle className="text-xl sm:text-2xl font-black text-foreground tracking-tighter uppercase leading-tight">
                 {isDeleting ? t.historicalPage.purgingArchiveTitle : t.historicalPage.permanentDeletionTitle}
               </AlertDialogTitle>
-              <AlertDialogDescription className="text-sm text-muted-foreground leading-relaxed font-medium">
+              <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground leading-relaxed font-medium break-words">
                 {isDeleting 
                   ? t.historicalPage.purgingArchiveDesc.replace('{label}', summaryToDelete?.label || '')
                   : t.historicalPage.permanentDeletionDesc.replace('{label}', summaryToDelete?.label || '')
@@ -776,16 +774,16 @@ export default function HistoricalDataPage() {
               </AlertDialogDescription>
             </div>
           </div>
-          <AlertDialogFooter className="bg-muted/30 p-6 flex-col sm:flex-col gap-3">
+          <AlertDialogFooter className="bg-muted/30 p-4 sm:p-6 flex-col sm:flex-col gap-2.5">
             <AlertDialogAction 
               onClick={(e) => { e.preventDefault(); confirmDelete(); }} 
               disabled={isDeleting}
-              className="w-full h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl shadow-destructive/10 active:scale-[0.98] transition-all"
+              className="w-full h-12 sm:h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest text-xs rounded-2xl shadow-xl shadow-destructive/10 active:scale-[0.98] transition-all"
             >
               {isDeleting ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : t.historicalPage.confirmPurgeBtn}
             </AlertDialogAction>
             {!isDeleting && (
-              <AlertDialogCancel className="w-full h-12 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
+              <AlertDialogCancel className="w-full h-11 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
                 {t.historicalPage.abortProtocolBtn}
               </AlertDialogCancel>
             )}
@@ -795,16 +793,16 @@ export default function HistoricalDataPage() {
 
       {/* Bulk Purge Confirmation */}
       <AlertDialog open={isConfirmBulkPurgeOpen} onOpenChange={setIsConfirmBulkPurgeOpen}>
-        <AlertDialogContent className="rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0 overflow-hidden mx-4">
-          <div className="p-10 text-center space-y-6">
-            <div className="mx-auto bg-destructive/10 p-5 rounded-2xl w-fit">
-              {isBulkProcessing ? <Loader2 className="h-10 w-10 text-destructive animate-spin" /> : <ShieldAlert className="h-10 w-10 text-destructive" />}
+        <AlertDialogContent className="rounded-3xl sm:rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0">
+          <div className="p-5 sm:p-8 text-center space-y-4 sm:space-y-6">
+            <div className="mx-auto bg-destructive/10 p-4 sm:p-5 rounded-2xl w-fit">
+              {isBulkProcessing ? <Loader2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive animate-spin" /> : <ShieldAlert className="h-8 w-8 sm:h-10 sm:w-10 text-destructive" />}
             </div>
             <div className="space-y-2">
-              <AlertDialogTitle className="text-2xl font-black text-foreground tracking-tighter uppercase leading-none">
+              <AlertDialogTitle className="text-xl sm:text-2xl font-black text-foreground tracking-tighter uppercase leading-tight">
                 {isBulkProcessing ? t.historicalPage.purgingArchivesBulkTitle : t.historicalPage.massPurgeTitle}
               </AlertDialogTitle>
-              <AlertDialogDescription className="text-sm text-muted-foreground leading-relaxed font-medium">
+              <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground leading-relaxed font-medium break-words">
                 {isBulkProcessing 
                   ? t.historicalPage.purgingArchivesBulkDesc
                   : t.historicalPage.massPurgeDesc.replace('{count}', String(selectedIds.size))
@@ -812,16 +810,16 @@ export default function HistoricalDataPage() {
               </AlertDialogDescription>
             </div>
           </div>
-          <AlertDialogFooter className="bg-muted/30 p-6 flex-col sm:flex-row gap-3">
+          <AlertDialogFooter className="bg-muted/30 p-4 sm:p-6 flex-col sm:flex-col gap-2.5">
             <AlertDialogAction 
               onClick={(e) => { e.preventDefault(); handleBulkPurge(); }} 
               disabled={isBulkProcessing}
-              className="w-full h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl shadow-destructive/10 active:scale-[0.98] transition-all"
+              className="w-full h-12 sm:h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest text-xs rounded-2xl shadow-xl shadow-destructive/10 active:scale-[0.98] transition-all"
             >
               {isBulkProcessing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : t.historicalPage.confirmDestructionBtn}
             </AlertDialogAction>
             {!isBulkProcessing && (
-              <AlertDialogCancel className="w-full h-12 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
+              <AlertDialogCancel className="w-full h-11 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
                 {t.historicalPage.abortProtocolBtn}
               </AlertDialogCancel>
             )}

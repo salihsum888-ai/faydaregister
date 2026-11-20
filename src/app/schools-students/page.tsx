@@ -85,7 +85,7 @@ import { RegistrationFormModal } from '@/components/registrations/registration-f
 import { TablePagination } from '@/components/ui/table-pagination';
 import { useToast } from '@/hooks/use-toast';
 import { logAuditAction } from '@/lib/audit';
-import { cn } from '@/lib/utils';
+import { cn, safeFormatDate, safeTimeMs, commitBatchOperations } from '@/lib/utils';
 import { format } from 'date-fns';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
@@ -201,13 +201,14 @@ export default function InstitutionsPage() {
   }, [systemSettings]);
 
   const handleOpenQuotaModal = (instName: string) => {
+    if (!isAdmin) return;
     const existingTarget = institutionTargetsMap[instName] || 500;
     setQuotaModalInstitution(instName);
     setQuotaTargetInput(String(existingTarget));
   };
 
   const handleSaveInstitutionQuota = () => {
-    if (!db || !user || !quotaModalInstitution) return;
+    if (!db || !user || !isAdmin || !quotaModalInstitution) return;
     const targetNum = Math.max(0, parseInt(quotaTargetInput || '0', 10) || 0);
     const nextTargets = {
       ...institutionTargetsMap,
@@ -266,7 +267,7 @@ export default function InstitutionsPage() {
     if (!allRegistrations) return [];
     return allRegistrations
       .filter((reg) => Boolean(getRecordInstitutionName(reg).length > 0))
-      .sort((a, b) => new Date(b.submissionDate).getTime() - new Date(a.submissionDate).getTime());
+      .sort((a, b) => safeTimeMs(b.submissionDate) - safeTimeMs(a.submissionDate));
   }, [allRegistrations]);
 
   // Filter daily reports that belong to an institution
@@ -274,7 +275,7 @@ export default function InstitutionsPage() {
     if (!allDailyReports) return [];
     return allDailyReports
       .filter((rep) => Boolean(getReportInstitutionName(rep).length > 0))
-      .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      .sort((a, b) => safeTimeMs(b.date) - safeTimeMs(a.date));
   }, [allDailyReports]);
 
   // Aggregate unique institutions from both individual records and daily institution reports
@@ -385,8 +386,8 @@ export default function InstitutionsPage() {
 
       if (recordSearch.trim()) {
         const q = recordSearch.toLowerCase();
-        const matchesName = reg.applicantName.toLowerCase().includes(q);
-        const matchesId = reg.id.toLowerCase().includes(q);
+        const matchesName = (reg.applicantName || '').toLowerCase().includes(q);
+        const matchesId = (reg.id || '').toLowerCase().includes(q);
         const matchesPhone = (reg.phone || '').toLowerCase().includes(q);
         const matchesInstitution = regInst.toLowerCase().includes(q);
         const matchesLocation = (reg.location || '').toLowerCase().includes(q);
@@ -408,7 +409,7 @@ export default function InstitutionsPage() {
       const dir = sortConfig.direction === 'asc' ? 1 : -1;
       if (sortConfig.key === 'submissionDate') {
         return (
-          (new Date(a.submissionDate).getTime() - new Date(b.submissionDate).getTime()) * dir
+          (safeTimeMs(a.submissionDate) - safeTimeMs(b.submissionDate)) * dir
         );
       }
       if (sortConfig.key === 'institutionName') {
@@ -430,7 +431,7 @@ export default function InstitutionsPage() {
       if (recordSearch.trim()) {
         const q = recordSearch.toLowerCase();
         const matchesInstitution = repInst.toLowerCase().includes(q);
-        const matchesDate = rep.date.toLowerCase().includes(q);
+        const matchesDate = (rep.date || '').toLowerCase().includes(q);
         const matchesRemarks = (rep.remarks || '').toLowerCase().includes(q);
         if (!matchesInstitution && !matchesDate && !matchesRemarks) return false;
       }
@@ -514,7 +515,7 @@ export default function InstitutionsPage() {
   const handleConfirmRenameOrMerge = async () => {
     const trimmedTarget = targetInstitutionNameInput.trim();
     const trimmedSource = sourceInstitutionToRename.trim();
-    if (!db || !user || !profile || !trimmedSource || !trimmedTarget) return;
+    if (!db || !user || !trimmedSource || !trimmedTarget) return;
     if (trimmedSource === trimmedTarget) {
       setRenameDialogOpen(false);
       return;
@@ -522,6 +523,7 @@ export default function InstitutionsPage() {
 
     setIsRenamingInstitution(true);
     try {
+      const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
       const matchingRegs = institutionRegistrations.filter(
         (r) => getRecordInstitutionName(r).toLowerCase() === trimmedSource.toLowerCase()
       );
@@ -529,25 +531,25 @@ export default function InstitutionsPage() {
         (d) => getReportInstitutionName(d).toLowerCase() === trimmedSource.toLowerCase()
       );
 
-      const batch = writeBatch(db);
-      matchingRegs.forEach((reg) => {
-        batch.update(doc(db, 'registrations', reg.id), {
-          institutionName: trimmedTarget,
-          schoolName: trimmedTarget,
-          isSchoolRegistration: true,
-          isStudentRegistration: true,
-        });
-      });
+      const batchOps = [
+        ...matchingRegs.map((reg) => (batch: ReturnType<typeof writeBatch>) => {
+          batch.update(doc(db, 'registrations', reg.id), {
+            institutionName: trimmedTarget,
+            schoolName: trimmedTarget,
+            isSchoolRegistration: true,
+            isStudentRegistration: true,
+          });
+        }),
+        ...matchingReports.map((rep) => (batch: ReturnType<typeof writeBatch>) => {
+          batch.update(doc(db, 'daily_reports', rep.id), {
+            institutionName: trimmedTarget,
+            schoolName: trimmedTarget,
+            isSchoolReport: true,
+          });
+        }),
+      ];
 
-      matchingReports.forEach((rep) => {
-        batch.update(doc(db, 'daily_reports', rep.id), {
-          institutionName: trimmedTarget,
-          schoolName: trimmedTarget,
-          isSchoolReport: true,
-        });
-      });
-
-      await batch.commit();
+      await commitBatchOperations(db, batchOps);
 
       if (
         selectedInstitution !== 'ALL' &&
@@ -559,7 +561,7 @@ export default function InstitutionsPage() {
       logAuditAction(
         db,
         user,
-        profile.fullName,
+        actorName,
         'STATUS_UPDATE',
         'institutions_registry',
         `Institutions: Renamed/Merged "${trimmedSource}" -> "${trimmedTarget}" (${matchingRegs.length} records, ${matchingReports.length} daily reports).`
@@ -764,7 +766,7 @@ export default function InstitutionsPage() {
         'Phone Number': r.phone,
         'Registration Status': r.status,
         'Rejection Reason': r.rejectionReason || 'N/A',
-        'Submission Date': format(new Date(r.submissionDate), 'yyyy-MM-dd'),
+        'Submission Date': safeFormatDate(r.submissionDate, 'yyyy-MM-dd'),
         'Location / Sector': r.location,
         'Assigned Officer': r.officer || profile?.fullName || 'Official',
         Remarks: r.remarks || '',
@@ -899,7 +901,7 @@ export default function InstitutionsPage() {
         r.id,
         r.phone || '—',
         r.status,
-        format(new Date(r.submissionDate), 'MMM dd, yyyy'),
+        safeFormatDate(r.submissionDate, 'MMM dd, yyyy'),
         r.location || '—',
       ]);
 
@@ -1007,15 +1009,16 @@ export default function InstitutionsPage() {
   };
 
   const confirmDeleteRecord = async () => {
-    if (!db || !recordToDelete || !user || !profile) return;
+    if (!db || !recordToDelete || !user) return;
     setIsDeleting(true);
     try {
+      const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
       const instName = getRecordInstitutionName(recordToDelete) || 'Institution';
       await deleteDocumentNonBlocking(doc(db, 'registrations', recordToDelete.id));
       logAuditAction(
         db,
         user,
-        profile.fullName,
+        actorName,
         'RECORD_DELETED',
         recordToDelete.id,
         `Institutions: Removed record ${recordToDelete.applicantName} (${instName}).`
@@ -1438,17 +1441,19 @@ export default function InstitutionsPage() {
                             </button>
                           }
                         />
-                        <button
-                          type="button"
-                          title={t.institutionsPage.setQuotaTooltip.replace(
-                            '{name}',
-                            inst.institutionName
-                          )}
-                          onClick={() => handleOpenQuotaModal(inst.institutionName)}
-                          className="glass-subpanel h-8 w-8 rounded-lg inline-flex items-center justify-center text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer"
-                        >
-                          <Target className="h-3.5 w-3.5" />
-                        </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            title={t.institutionsPage.setQuotaTooltip.replace(
+                              '{name}',
+                              inst.institutionName
+                            )}
+                            onClick={() => handleOpenQuotaModal(inst.institutionName)}
+                            className="glass-subpanel h-8 w-8 rounded-lg inline-flex items-center justify-center text-amber-600 dark:text-amber-400 hover:bg-amber-500/10 transition-colors cursor-pointer"
+                          >
+                            <Target className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           title={t.institutionsPage.summaryCardTooltip.replace(
@@ -2283,7 +2288,7 @@ export default function InstitutionsPage() {
               </div>
             )}
 
-            <div className="grid grid-cols-3 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="space-y-1.5">
                 <Label className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400">
                   {t.institutionsPage.ethioIntakeLabel}
@@ -2445,54 +2450,54 @@ export default function InstitutionsPage() {
         <DialogContent className="sm:max-w-[500px] rounded-3xl glass-card-surface border border-white/60 dark:border-white/10 p-0 overflow-hidden">
           {selectedRecordForView && (
             <>
-              <DialogHeader className="p-6 border-b border-white/60 dark:border-white/10 bg-white/40 dark:bg-white/[0.03]">
-                <div className="flex items-center justify-between gap-3">
-                  <DialogTitle className="text-lg font-bold text-foreground flex items-center gap-2">
-                    <Building2 className="h-5 w-5 text-primary" />
+              <DialogHeader className="p-4 sm:p-6 border-b border-white/60 dark:border-white/10 bg-white/40 dark:bg-white/[0.03]">
+                <div className="flex flex-wrap items-center justify-between gap-2 pr-8">
+                  <DialogTitle className="text-base sm:text-lg font-bold text-foreground flex items-center gap-2">
+                    <Building2 className="h-5 w-5 text-primary shrink-0" />
                     {t.institutionsPage.fileModalTitle}
                   </DialogTitle>
                   <StatusBadge status={selectedRecordForView.status} />
                 </div>
-                <DialogDescription className="text-xs text-muted-foreground">
+                <DialogDescription className="text-xs text-muted-foreground text-left">
                   {t.institutionsPage.fileModalRegisteredUnder.replace(
                     '{name}',
                     getRecordInstitutionName(selectedRecordForView)
                   )}
                 </DialogDescription>
               </DialogHeader>
-              <div className="p-6 space-y-4">
+              <div className="p-4 sm:p-6 space-y-4">
                 <div className="glass-subpanel rounded-2xl p-4 space-y-3">
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                       {t.institutionsPage.colApplicantName}
                     </span>
-                    <span className="text-sm font-bold text-foreground">
+                    <span className="text-sm font-bold text-foreground break-words">
                       {selectedRecordForView.applicantName}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                       {t.institutionsPage.colInstitutionName}
                     </span>
-                    <span className="text-xs font-bold text-primary flex items-center gap-1">
-                      <Building2 className="h-3.5 w-3.5" />
+                    <span className="text-xs font-bold text-primary flex items-center gap-1 break-words">
+                      <Building2 className="h-3.5 w-3.5 shrink-0" />
                       {getRecordInstitutionName(selectedRecordForView)}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                       {t.institutionsPage.colRegistrationId}
                     </span>
                     <button
                       type="button"
                       onClick={() => handleCopyRid(selectedRecordForView.id)}
-                      className="text-xs font-mono font-bold text-foreground hover:text-primary flex items-center gap-1.5 tabular-nums cursor-pointer"
+                      className="text-xs font-mono font-bold text-foreground hover:text-primary flex items-center gap-1.5 tabular-nums cursor-pointer break-all text-left sm:text-right"
                     >
-                      <span>{selectedRecordForView.id}</span>
-                      <Copy className="h-3 w-3" />
+                      <span className="break-all">{selectedRecordForView.id}</span>
+                      <Copy className="h-3 w-3 shrink-0" />
                     </button>
                   </div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                       {t.institutionsPage.colPhone}
                     </span>
@@ -2500,15 +2505,15 @@ export default function InstitutionsPage() {
                       {selectedRecordForView.phone}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                       {t.common.location}
                     </span>
-                    <span className="text-xs font-semibold text-foreground">
+                    <span className="text-xs font-semibold text-foreground break-words">
                       {selectedRecordForView.location}
                     </span>
                   </div>
-                  <div className="flex items-center justify-between">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground">
                       {t.institutionsPage.submissionDateLabel}
                     </span>
@@ -2521,7 +2526,7 @@ export default function InstitutionsPage() {
                       <span className="text-[10px] font-bold uppercase tracking-wider text-rose-500 block mb-1">
                         {t.institutionsPage.rejectionFailureReasonLabel}
                       </span>
-                      <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                      <p className="text-xs font-semibold text-rose-600 dark:text-rose-400 break-words">
                         {selectedRecordForView.rejectionReason}
                       </p>
                     </div>
@@ -2531,14 +2536,14 @@ export default function InstitutionsPage() {
                       <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block mb-1">
                         {t.common.remarks}
                       </span>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="text-xs text-muted-foreground break-words">
                         {selectedRecordForView.remarks}
                       </p>
                     </div>
                   )}
                 </div>
 
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
                   <Button
                     type="button"
                     variant="outline"
@@ -2551,7 +2556,7 @@ export default function InstitutionsPage() {
                         )}&institution=${encodeURIComponent(getRecordInstitutionName(rec))}`
                       );
                     }}
-                    className="rounded-xl text-xs font-bold text-primary"
+                    className="w-full sm:w-auto rounded-xl text-xs font-bold text-primary"
                   >
                     <ShieldCheck className="mr-1.5 h-3.5 w-3.5" />
                     {t.institutionsPage.verifyInPortalBtn}
@@ -2559,7 +2564,7 @@ export default function InstitutionsPage() {
                   <Button
                     variant="outline"
                     onClick={() => setSelectedRecordForView(null)}
-                    className="rounded-xl text-xs font-semibold"
+                    className="w-full sm:w-auto rounded-xl text-xs font-semibold"
                   >
                     {t.common.close}
                   </Button>
@@ -2575,7 +2580,7 @@ export default function InstitutionsPage() {
         open={Boolean(recordToDelete)}
         onOpenChange={(o) => !o && setRecordToDelete(null)}
       >
-        <AlertDialogContent className="rounded-[28px] border border-white/60 dark:border-white/10 glass-card-surface max-w-md">
+        <AlertDialogContent className="rounded-[24px] sm:rounded-[28px] border border-white/60 dark:border-white/10 glass-card-surface max-w-md">
           <AlertDialogHeader>
             <AlertDialogTitle className="text-lg font-black uppercase tracking-tight">
               {t.institutionsPage.deleteModalTitle}
@@ -2589,8 +2594,8 @@ export default function InstitutionsPage() {
                 )}
             </AlertDialogDescription>
           </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel className="rounded-xl text-xs font-bold">
+          <AlertDialogFooter className="gap-2">
+            <AlertDialogCancel className="w-full sm:w-auto rounded-xl text-xs font-bold">
               {t.common.cancel}
             </AlertDialogCancel>
             <AlertDialogAction
@@ -2599,7 +2604,7 @@ export default function InstitutionsPage() {
                 confirmDeleteRecord();
               }}
               disabled={isDeleting}
-              className="rounded-xl bg-destructive hover:bg-destructive/90 text-white text-xs font-bold"
+              className="w-full sm:w-auto rounded-xl bg-destructive hover:bg-destructive/90 text-white text-xs font-bold"
             >
               {isDeleting ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" /> : null}
               {t.institutionsPage.deleteRecordTooltip}
@@ -2680,7 +2685,7 @@ export default function InstitutionsPage() {
         open={Boolean(summaryReportCardInst)}
         onOpenChange={(o) => !o && setSummaryReportCardInst(null)}
       >
-        <DialogContent className="sm:max-w-[600px] rounded-3xl glass-card-surface border border-white/60 dark:border-white/10 p-0 overflow-hidden">
+        <DialogContent className="sm:max-w-[600px] rounded-3xl glass-card-surface border border-white/60 dark:border-white/10 p-0 overflow-hidden max-h-[90dvh] overflow-y-auto">
           {summaryReportCardInst && (() => {
             const inst = summaryReportCardInst;
             const total = inst.totalRecords;
@@ -2698,14 +2703,14 @@ export default function InstitutionsPage() {
               targetQuota > 0 ? Number(((combinedVol / targetQuota) * 100).toFixed(2)) : 0;
 
             return (
-              <div className="p-6 sm:p-8 space-y-6">
-                <div className="flex items-start justify-between gap-4 border-b border-border pb-4">
-                  <div className="space-y-1">
+              <div className="p-4 sm:p-8 space-y-5 sm:space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3 border-b border-border pb-4 pr-6">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 text-[10px] font-black uppercase tracking-widest text-primary">
-                      <Award className="h-3.5 w-3.5" />
+                      <Award className="h-3.5 w-3.5 shrink-0" />
                       {t.institutionsPage.summaryDossierEyebrow}
                     </div>
-                    <h3 className="text-2xl font-black text-foreground tracking-tight">
+                    <h3 className="text-xl sm:text-2xl font-black text-foreground tracking-tight break-words">
                       {inst.institutionName}
                     </h3>
                     <p className="text-xs text-muted-foreground">
@@ -2719,11 +2724,11 @@ export default function InstitutionsPage() {
                         )}
                     </p>
                   </div>
-                  <div className="text-right">
+                  <div className="sm:text-right">
                     <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground block">
                       {t.institutionsPage.combinedVolumeLabel}
                     </span>
-                    <span className="text-3xl font-black text-primary tabular-nums">
+                    <span className="text-2xl sm:text-3xl font-black text-primary tabular-nums">
                       {formatNumber(combinedVol)}
                     </span>
                   </div>
@@ -2799,7 +2804,7 @@ export default function InstitutionsPage() {
                       )}
                     </span>
                   </div>
-                  <div className="grid grid-cols-2 gap-3 text-xs">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
                     <div className="flex items-center justify-between p-2.5 rounded-xl bg-emerald-500/10">
                       <span className="font-bold text-emerald-700 dark:text-emerald-300">
                         Ethio Telecom
@@ -2829,14 +2834,14 @@ export default function InstitutionsPage() {
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 pt-2">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <Button
                       type="button"
                       variant="outline"
                       size="sm"
                       onClick={() => handleExportPDF(inst.institutionName)}
-                      className="rounded-xl text-xs font-bold"
+                      className="w-full sm:w-auto rounded-xl text-xs font-bold"
                     >
                       <FileText className="mr-1.5 h-3.5 w-3.5 text-rose-600" />
                       {t.institutionsPage.downloadPdfBtn}
@@ -2845,7 +2850,7 @@ export default function InstitutionsPage() {
                       type="button"
                       size="sm"
                       onClick={() => window.print()}
-                      className="rounded-xl bg-primary hover:bg-primary/90 text-white text-xs font-bold"
+                      className="w-full sm:w-auto rounded-xl bg-primary hover:bg-primary/90 text-white text-xs font-bold"
                     >
                       <Printer className="mr-1.5 h-3.5 w-3.5" />
                       {t.institutionsPage.printSummaryCardBtn}
@@ -2856,7 +2861,7 @@ export default function InstitutionsPage() {
                     variant="ghost"
                     size="sm"
                     onClick={() => setSummaryReportCardInst(null)}
-                    className="rounded-xl text-xs font-semibold"
+                    className="w-full sm:w-auto rounded-xl text-xs font-semibold"
                   >
                     {t.common.close}
                   </Button>

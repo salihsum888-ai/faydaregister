@@ -51,7 +51,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { TablePagination } from '@/components/ui/table-pagination';
 import { deleteDocumentNonBlocking, updateDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { format, isWithinInterval, startOfDay, endOfDay, startOfMonth } from 'date-fns';
-import { cn } from '@/lib/utils';
+import { cn, safeParseDate, safeFormatDate, safeTimeMs } from '@/lib/utils';
 import { useFirestore, useCollection, useMemoFirebase, useUser, useDoc } from '@/firebase';
 import { collection, query, limit, where, doc } from 'firebase/firestore';
 import { Registration, RegistrationStatus, UserProfile } from '@/lib/types';
@@ -150,10 +150,14 @@ export default function ReportsPage() {
 
       let matchesDate = true;
       try {
-        const regDate = new Date(reg.submissionDate);
-        const start = startOfDay(new Date(startDate));
-        const end = endOfDay(new Date(endDate));
-        matchesDate = isWithinInterval(regDate, { start, end });
+        const regDate = safeParseDate(reg.submissionDate);
+        const startParsed = safeParseDate(startDate);
+        const endParsed = safeParseDate(endDate);
+        if (regDate && startParsed && endParsed) {
+          const start = startOfDay(startParsed);
+          const end = endOfDay(endParsed);
+          matchesDate = start <= end ? isWithinInterval(regDate, { start, end }) : false;
+        }
       } catch {
         matchesDate = true;
       }
@@ -161,8 +165,8 @@ export default function ReportsPage() {
       const q = searchTerm.toLowerCase();
       const matchesSearch =
         searchTerm === '' ||
-        reg.applicantName.toLowerCase().includes(q) ||
-        reg.id.toLowerCase().includes(q) ||
+        (reg.applicantName || '').toLowerCase().includes(q) ||
+        (reg.id || '').toLowerCase().includes(q) ||
         (reg.phone || '').toLowerCase().includes(q) ||
         instName.toLowerCase().includes(q);
 
@@ -173,7 +177,7 @@ export default function ReportsPage() {
   const filteredData = useMemo(() => {
     return baseScopedData
       .filter((reg) => statusFilter === 'all' || reg.status === statusFilter)
-      .sort((a, b) => new Date(b.submissionDate).getTime() - new Date(a.submissionDate).getTime());
+      .sort((a, b) => safeTimeMs(b.submissionDate) - safeTimeMs(a.submissionDate));
   }, [baseScopedData, statusFilter]);
 
   useEffect(() => {
@@ -284,7 +288,8 @@ export default function ReportsPage() {
   };
 
   const handleBulkStatusUpdate = (newStatus: RegistrationStatus) => {
-    if (!db || !user || !profile || selectedIds.size === 0) return;
+    if (!db || !user || selectedIds.size === 0) return;
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
     setIsBulkUpdating(true);
     const nowIso = new Date().toISOString();
 
@@ -298,7 +303,7 @@ export default function ReportsPage() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'STATUS_UPDATE',
       'operational_report_bulk',
       `Operational Reports: Bulk updated ${selectedIds.size} records to ${newStatus}.`
@@ -314,14 +319,15 @@ export default function ReportsPage() {
   };
 
   const handleExportExcel = () => {
-    if (filteredData.length === 0 || !user || !profile) return;
+    if (filteredData.length === 0 || !user) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const exportData = filteredData.map((r) => ({
       'Registry ID': r.id,
       Applicant: r.applicantName,
       Institution: r.institutionName || r.schoolName || 'Individual',
-      'Submission Date': format(new Date(r.submissionDate), 'yyyy-MM-dd HH:mm'),
+      'Submission Date': safeFormatDate(r.submissionDate, 'yyyy-MM-dd HH:mm'),
       Status: r.status,
       'Rejection/Failure Reason': r.rejectionReason || '',
       Phone: r.phone,
@@ -333,13 +339,13 @@ export default function ReportsPage() {
     XLSX.utils.book_append_sheet(wb, ws, 'Operational_Report');
     XLSX.writeFile(
       wb,
-      `Bureau_Report_${profile.fullName.replace(/\s+/g, '_')}_${format(new Date(), 'yyyyMMdd')}.xlsx`
+      `Bureau_Report_${actorName.replace(/\s+/g, '_')}_${format(new Date(), 'yyyyMMdd')}.xlsx`
     );
 
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'PERFORMANCE_REVIEW',
       'operational_report',
       `Exported operational intelligence XLS ledger for ${filteredData.length} records.`
@@ -353,11 +359,12 @@ export default function ReportsPage() {
   };
 
   const handleExportPDF = () => {
-    if (filteredData.length === 0 || !user || !profile) return;
+    if (filteredData.length === 0 || !user) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
 
     const docPdf = new jsPDF('l', 'mm', 'a4');
-    docPdf.text(`Official Bureau Operational Report: ${profile.fullName}`, 14, 15);
+    docPdf.text(`Official Bureau Operational Report: ${actorName}`, 14, 15);
     docPdf.setFontSize(10);
     docPdf.text(
       `Period: ${startDate} to ${endDate} | Total: ${stats.total} | Success Rate: ${stats.processedRate.toFixed(
@@ -368,13 +375,13 @@ export default function ReportsPage() {
     );
 
     const rows = filteredData.map((r) => [
-      r.id.substring(0, 15) + '...',
-      r.applicantName,
+      (r.id || '').substring(0, 15) + '...',
+      r.applicantName || '—',
       r.institutionName || r.schoolName || 'Individual',
-      format(new Date(r.submissionDate), 'MMM dd, yyyy'),
+      safeFormatDate(r.submissionDate, 'MMM dd, yyyy'),
       r.status,
-      r.phone,
-      r.location.split(',')[0],
+      r.phone || '—',
+      (r.location || '—').split(',')[0],
     ]);
 
     autoTable(docPdf, {
@@ -390,7 +397,7 @@ export default function ReportsPage() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'PERFORMANCE_REVIEW',
       'operational_report',
       `Exported operational intelligence PDF ledger for ${filteredData.length} records.`
@@ -985,7 +992,7 @@ export default function ReportsPage() {
                         </TableCell>
                         <TableCell>
                           <div className="text-[13px] font-medium text-slate-600 dark:text-slate-300">
-                            {reg.location.split(',')[0]}
+                            {(reg.location || '—').split(',')[0]}
                           </div>
                         </TableCell>
                         <TableCell className="text-right">

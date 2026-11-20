@@ -1,7 +1,6 @@
 'use client';
 
 import { useState, useMemo, useEffect } from 'react';
-import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -14,13 +13,16 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog';
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
   Bell,
   CheckCheck,
   Trash2,
-  Info,
-  CheckCircle2,
-  AlertTriangle,
-  XCircle,
   Loader2,
   Megaphone,
   MessageSquare,
@@ -32,10 +34,14 @@ import {
   Search,
   Check,
   Plus,
+  Sparkles,
+  Globe,
+  Users,
+  Pin,
 } from 'lucide-react';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Notification, Announcement, Conversation, UserProfile } from '@/lib/types';
-import { cn } from '@/lib/utils';
+import { cn, safeTimeMs, safeParseDate } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestore, useUser, useCollection, useMemoFirebase, useDoc } from '@/firebase';
 import { collection, query, doc, where, serverTimestamp } from 'firebase/firestore';
@@ -60,9 +66,11 @@ export default function NotificationsPage() {
   const [isBroadcastModalOpen, setIsBroadcastModalOpen] = useState(false);
   const [broadcastTitle, setBroadcastTitle] = useState('');
   const [broadcastContent, setBroadcastContent] = useState('');
+  const [broadcastType, setBroadcastType] = useState<'info' | 'alert' | 'update'>('info');
+  const [broadcastTargetRole, setBroadcastTargetRole] = useState<'all' | 'reviewer' | 'admin'>('all');
   const [isPublishing, setIsPublishing] = useState(false);
   const { toast } = useToast();
-  const { t, formatDate } = useTranslation();
+  const { t, formatDate, formatNumber } = useTranslation();
 
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
@@ -97,79 +105,126 @@ export default function NotificationsPage() {
   const { data: conversations, isLoading: isConvsLoading } =
     useCollection<Conversation>(convsQuery);
 
-  const getTs = (d: any) => {
-    if (!d) return 0;
-    if (typeof d === 'string') return new Date(d).getTime();
-    if (d.toDate) return d.toDate().getTime();
-    return new Date(d).getTime();
-  };
+  const getTs = (d: any) => safeTimeMs(d);
 
   const combinedItems = useMemo(() => {
     const combined: any[] = [];
 
     if (notifications) {
-      notifications.forEach((n) =>
+      notifications.forEach((n) => {
+        const parsedDate = safeParseDate(n.createdAt) || new Date();
         combined.push({
           ...n,
           category: 'personal',
-          sortDate: new Date(n.createdAt || Date.now()),
-        })
-      );
+          createdAt: parsedDate.toISOString(),
+          sortDate: parsedDate,
+        });
+      });
     }
 
     if (announcements) {
       const lastRead = profile?.lastAnnouncementReadAt
         ? getTs(profile.lastAnnouncementReadAt)
         : 0;
+      const readSet = new Set(profile?.readAnnouncementIds || []);
+      const dismissedSet = new Set(profile?.dismissedAnnouncementIds || []);
+      const userRole = profile?.role || 'reviewer';
+      const userRegion = (profile?.region || '').trim().toLowerCase();
+
+      const nowMs = Date.now();
       announcements.forEach((a) => {
+        if (dismissedSet.has(a.id)) return;
+        if (a.status === 'draft') return;
+        if (a.expiresAt) {
+          const expMs = getTs(a.expiresAt);
+          if (expMs > 0 && expMs <= nowMs) return;
+        }
+
+        // Enforce role & region targeting for non-admin staff
+        if (userRole !== 'admin') {
+          if (a.targetRole && a.targetRole !== 'all' && a.targetRole !== userRole) {
+            return;
+          }
+          const targetReg = (a.targetRegion || '').trim().toLowerCase();
+          if (targetReg && targetReg !== 'global' && userRegion && targetReg !== userRegion) {
+            return;
+          }
+        }
+
         const annTs = a.timestamp ? getTs(a.timestamp) : getTs(a.date);
+        const parsedAnnDate = safeParseDate(a.timestamp || a.date) || new Date();
+        const isRead = readSet.has(a.id) || (lastRead > 0 && annTs > 0 && annTs <= lastRead);
+
         combined.push({
           ...a,
           category: 'announcement',
-          isRead: annTs <= lastRead,
+          isRead,
           message: a.content,
-          createdAt: a.timestamp?.toDate
-            ? a.timestamp.toDate().toISOString()
-            : new Date(a.date || Date.now()).toISOString(),
-          sortDate: a.timestamp?.toDate ? a.timestamp.toDate() : new Date(a.date || Date.now()),
+          actionHref: a.ctaHref || undefined,
+          actionLabel: a.ctaLabel || undefined,
+          createdAt: parsedAnnDate.toISOString(),
+          sortDate: parsedAnnDate,
         });
       });
     }
 
-    if (conversations && profile && user?.uid) {
-      const lastMsgRead = profile.lastMessageReadAt ? getTs(profile.lastMessageReadAt) : 0;
+    if (conversations && user?.uid) {
+      const lastMsgRead = profile?.lastMessageReadAt ? getTs(profile.lastMessageReadAt) : 0;
       const unreadConvs = conversations.filter((c) => {
+        if (c.isMeetingRoom) return false;
         if (c.lastSenderId && c.lastSenderId === user.uid) return false;
         const lastMsgTs = getTs(c.lastTimestamp);
         if (!lastMsgTs) return false;
         const convReadTs = c.lastReadBy?.[user.uid] ? getTs(c.lastReadBy[user.uid]) : 0;
-        const effectiveReadTs = convReadTs > 0 ? convReadTs : lastMsgRead;
+        const effectiveReadTs = Math.max(convReadTs, lastMsgRead);
         return lastMsgTs > effectiveReadTs;
       });
 
       unreadConvs.forEach((c) => {
         const channelLabel =
           c.type === 'group'
-            ? c.name || 'Tactical Group'
-            : c.lastSenderName || 'Direct Channel';
-        const msgDate = c.lastTimestamp?.toDate ? c.lastTimestamp.toDate() : new Date();
+            ? c.name || 'Team Channel'
+            : c.lastSenderName || 'Direct Message';
+        const msgDate = safeParseDate(c.lastTimestamp) || new Date();
         combined.push({
           id: `msg-alert-${c.id}`,
           convId: c.id,
-          title: `Unread Transmission: ${channelLabel}`,
-          message: c.lastMessage || 'New secure message received.',
-          type: 'info',
+          title: `Unread Message: ${channelLabel}`,
+          message: c.lastMessage || 'New message received.',
+          type: 'warning',
           category: 'message',
           isRead: false,
           createdAt: msgDate.toISOString(),
           sortDate: msgDate,
-          actionHref: '/communication',
+          actionHref: `/communication?convId=${encodeURIComponent(c.id)}`,
         });
       });
     }
 
-    return combined.sort((a, b) => getTs(b.sortDate) - getTs(a.sortDate));
+    return combined.sort((a, b) => {
+      const aPinned = a.category === 'announcement' && a.isPinned ? 1 : 0;
+      const bPinned = b.category === 'announcement' && b.isPinned ? 1 : 0;
+      if (aPinned !== bPinned) return bPinned - aPinned;
+      return getTs(b.sortDate) - getTs(a.sortDate);
+    });
   }, [notifications, announcements, conversations, profile, user?.uid]);
+
+  const categoryCounts = useMemo(() => {
+    const counts = {
+      all: combinedItems.length,
+      unread: 0,
+      announcement: 0,
+      message: 0,
+      personal: 0,
+    };
+    combinedItems.forEach((item) => {
+      if (!item.isRead) counts.unread += 1;
+      if (item.category === 'announcement') counts.announcement += 1;
+      else if (item.category === 'message') counts.message += 1;
+      else if (item.category === 'personal') counts.personal += 1;
+    });
+    return counts;
+  }, [combinedItems]);
 
   const filteredItems = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -197,11 +252,12 @@ export default function NotificationsPage() {
     return filteredItems.slice(start, start + itemsPerPage);
   }, [filteredItems, currentPage]);
 
-  const unreadCount = combinedItems.filter((n) => !n.isRead).length;
+  const unreadCount = categoryCounts.unread;
 
   const markSingleItemRead = (item: any) => {
     if (!user?.uid || !db) return;
-    const now = new Date().toISOString();
+    const nowMs = Math.max(Date.now(), getTs(item.sortDate) + 1000);
+    const nowIso = new Date(nowMs).toISOString();
 
     if (item.category === 'personal') {
       updateDocumentNonBlocking(doc(db, 'users', user.uid, 'notifications', item.id), {
@@ -209,12 +265,13 @@ export default function NotificationsPage() {
       });
     } else if (item.category === 'message' && item.convId) {
       updateDocumentNonBlocking(doc(db, 'conversations', item.convId), {
-        [`lastReadBy.${user.uid}`]: now,
+        [`lastReadBy.${user.uid}`]: nowIso,
       });
     } else if (item.category === 'announcement') {
+      const nextReadIds = Array.from(new Set([...(profile?.readAnnouncementIds || []), item.id]));
       updateDocumentNonBlocking(doc(db, 'users', user.uid), {
-        lastAnnouncementReadAt: now,
-        updatedAt: now,
+        readAnnouncementIds: nextReadIds,
+        updatedAt: nowIso,
       });
     }
     toast({
@@ -223,31 +280,62 @@ export default function NotificationsPage() {
     });
   };
 
-  const deleteSingleItem = (item: any) => {
+  const dismissOrDeleteSingleItem = (item: any) => {
     if (!user?.uid || !db) return;
+    const nowMs = Math.max(Date.now(), getTs(item.sortDate) + 1000);
+    const nowIso = new Date(nowMs).toISOString();
+
     if (item.category === 'personal') {
       deleteDocumentNonBlocking(doc(db, 'users', user.uid, 'notifications', item.id));
       toast({
         title: t.notificationsPage.toastRemovedTitle,
         description: t.notificationsPage.toastRemovedDesc,
       });
-    } else if (item.category === 'announcement' && isAdmin) {
-      deleteDocumentNonBlocking(doc(db, 'announcements', item.id));
+    } else if (item.category === 'announcement') {
+      if (isAdmin) {
+        deleteDocumentNonBlocking(doc(db, 'announcements', item.id));
+        toast({
+          title: t.notificationsPage.toastBroadcastRemovedTitle,
+          description: t.notificationsPage.toastBroadcastRemovedDesc,
+        });
+      } else {
+        const nextDismissed = Array.from(
+          new Set([...(profile?.dismissedAnnouncementIds || []), item.id])
+        );
+        updateDocumentNonBlocking(doc(db, 'users', user.uid), {
+          dismissedAnnouncementIds: nextDismissed,
+          updatedAt: nowIso,
+        });
+        toast({
+          title: t.notificationsPage.toastRemovedTitle,
+          description: t.notificationsPage.toastRemovedDesc,
+        });
+      }
+    } else if (item.category === 'message' && item.convId) {
+      updateDocumentNonBlocking(doc(db, 'conversations', item.convId), {
+        [`lastReadBy.${user.uid}`]: nowIso,
+      });
       toast({
-        title: t.notificationsPage.toastBroadcastRemovedTitle,
-        description: t.notificationsPage.toastBroadcastRemovedDesc,
+        title: t.notificationsPage.toastReadTitle,
+        description: t.notificationsPage.toastReadDesc,
       });
     }
   };
 
   const handlePublishBroadcast = async () => {
-    if (!db || !user || !profile || !broadcastTitle.trim() || !broadcastContent.trim()) return;
+    if (!db || !user || !broadcastTitle.trim() || !broadcastContent.trim()) return;
     setIsPublishing(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
     try {
       await addDocumentNonBlocking(collection(db, 'announcements'), {
         title: broadcastTitle.trim(),
         content: broadcastContent.trim(),
-        author: profile.fullName,
+        type: broadcastType,
+        targetRole: broadcastTargetRole,
+        targetRegion: '',
+        status: 'published',
+        isPinned: false,
+        author: actorName,
         authorId: user.uid,
         date: format(new Date(), 'yyyy-MM-dd'),
         timestamp: serverTimestamp(),
@@ -256,10 +344,10 @@ export default function NotificationsPage() {
       logAuditAction(
         db,
         user,
-        profile.fullName,
+        actorName,
         'RECORD_CREATED',
         'announcements',
-        `Published Bureau Broadcast: "${broadcastTitle.trim()}"`
+        `Published Bureau Broadcast: "${broadcastTitle.trim()}" [${broadcastType}/${broadcastTargetRole}]`
       );
 
       toast({
@@ -268,6 +356,8 @@ export default function NotificationsPage() {
       });
       setBroadcastTitle('');
       setBroadcastContent('');
+      setBroadcastType('info');
+      setBroadcastTargetRole('all');
       setIsBroadcastModalOpen(false);
     } finally {
       setIsPublishing(false);
@@ -277,7 +367,8 @@ export default function NotificationsPage() {
   const markAllRead = () => {
     if (!user?.uid || !db) return;
 
-    const now = new Date().toISOString();
+    const maxItemMs = combinedItems.reduce((max, item) => Math.max(max, getTs(item.sortDate)), 0);
+    const nowIso = new Date(Math.max(Date.now(), maxItemMs + 1000)).toISOString();
 
     if (notifications) {
       notifications.forEach((n) => {
@@ -291,16 +382,26 @@ export default function NotificationsPage() {
 
     if (conversations) {
       conversations.forEach((c) => {
-        updateDocumentNonBlocking(doc(db, 'conversations', c.id), {
-          [`lastReadBy.${user.uid}`]: now,
-        });
+        if (!c.isMeetingRoom) {
+          updateDocumentNonBlocking(doc(db, 'conversations', c.id), {
+            [`lastReadBy.${user.uid}`]: nowIso,
+          });
+        }
       });
     }
 
+    const allAnnouncementIds = Array.from(
+      new Set([
+        ...(profile?.readAnnouncementIds || []),
+        ...(announcements || []).map((a) => a.id),
+      ])
+    );
+
     updateDocumentNonBlocking(doc(db, 'users', user.uid), {
-      lastAnnouncementReadAt: now,
-      lastMessageReadAt: now,
-      updatedAt: now,
+      lastAnnouncementReadAt: nowIso,
+      readAnnouncementIds: allAnnouncementIds,
+      lastMessageReadAt: nowIso,
+      updatedAt: nowIso,
     });
 
     toast({
@@ -310,25 +411,47 @@ export default function NotificationsPage() {
   };
 
   const clearAll = () => {
-    if (!notifications || !user?.uid || !db || !profile) return;
+    if (!user?.uid || !db || combinedItems.length === 0) return;
 
-    const count = notifications.length;
+    const count = combinedItems.length;
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
+    const maxItemMs = combinedItems.reduce((max, item) => Math.max(max, getTs(item.sortDate)), 0);
+    const nowIso = new Date(Math.max(Date.now(), maxItemMs + 1000)).toISOString();
 
-    notifications.forEach((n) => {
-      deleteDocumentNonBlocking(doc(db, 'users', user.uid, 'notifications', n.id));
-    });
+    if (notifications) {
+      notifications.forEach((n) => {
+        deleteDocumentNonBlocking(doc(db, 'users', user.uid, 'notifications', n.id));
+      });
+    }
 
-    const now = new Date().toISOString();
+    if (conversations) {
+      conversations.forEach((c) => {
+        if (!c.isMeetingRoom) {
+          updateDocumentNonBlocking(doc(db, 'conversations', c.id), {
+            [`lastReadBy.${user.uid}`]: nowIso,
+          });
+        }
+      });
+    }
+
+    const nextDismissedIds = Array.from(
+      new Set([
+        ...(profile?.dismissedAnnouncementIds || []),
+        ...(announcements || []).map((a) => a.id),
+      ])
+    );
+
     updateDocumentNonBlocking(doc(db, 'users', user.uid), {
-      lastAnnouncementReadAt: now,
-      lastMessageReadAt: now,
-      updatedAt: now,
+      lastAnnouncementReadAt: nowIso,
+      lastMessageReadAt: nowIso,
+      dismissedAnnouncementIds: nextDismissedIds,
+      updatedAt: nowIso,
     });
 
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'RECORD_DELETED',
       'notifications_purge',
       `Intelligence Feed: Purged local notification history (${count} records).`
@@ -341,7 +464,11 @@ export default function NotificationsPage() {
   };
 
   const getOptionAVariant = (item: any): 'success' | 'info' | 'warning' | 'destructive' => {
-    if (item.category === 'announcement') return 'info';
+    if (item.category === 'announcement') {
+      if (item.type === 'alert') return 'destructive';
+      if (item.type === 'update') return 'success';
+      return 'info';
+    }
     if (item.category === 'message') return 'warning';
     const rawType = String(item.type || '').toLowerCase();
     const lowerTitle = String(item.title || '').toLowerCase();
@@ -351,7 +478,8 @@ export default function NotificationsPage() {
       lowerTitle.includes('error') ||
       lowerTitle.includes('fail') ||
       lowerTitle.includes('purge') ||
-      lowerTitle.includes('removed')
+      lowerTitle.includes('removed') ||
+      lowerTitle.includes('reject')
     ) {
       return 'destructive';
     }
@@ -363,7 +491,13 @@ export default function NotificationsPage() {
     ) {
       return 'warning';
     }
-    if (rawType === 'success' || lowerTitle.includes('success') || lowerTitle.includes('verified')) {
+    if (
+      rawType === 'success' ||
+      lowerTitle.includes('success') ||
+      lowerTitle.includes('verified') ||
+      lowerTitle.includes('approved') ||
+      lowerTitle.includes('processed')
+    ) {
       return 'success';
     }
     return 'info';
@@ -457,18 +591,6 @@ export default function NotificationsPage() {
     };
   };
 
-  const optionASamples: Array<{
-    id: string;
-    label: string;
-    variant: 'success' | 'info' | 'warning' | 'destructive';
-    pct: number;
-  }> = [
-    { id: 'success', label: t.notificationsPage.sampleSuccess, variant: 'success', pct: 30 },
-    { id: 'info', label: t.notificationsPage.sampleInfo, variant: 'info', pct: 42 },
-    { id: 'warning', label: t.notificationsPage.sampleWarning, variant: 'warning', pct: 36 },
-    { id: 'destructive', label: t.notificationsPage.sampleError, variant: 'destructive', pct: 42 },
-  ];
-
   if (isUserLoading || isNotisLoading || isAnnLoading || isConvsLoading) {
     return (
       <div className="flex h-[60vh] items-center justify-center">
@@ -478,85 +600,150 @@ export default function NotificationsPage() {
   }
 
   return (
-    <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in duration-700 pb-20">
+    <div className="max-w-4xl mx-auto space-y-6 sm:space-y-8 animate-in fade-in duration-700 pb-20">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div className="flex items-start gap-4">
-          <div className="bg-primary/10 p-3 rounded-2xl border border-primary/20 shadow-sm">
-            <Bell className="h-8 w-8 text-primary" />
+        <div className="flex items-start gap-3.5 sm:gap-4">
+          <div className="bg-primary/10 p-3 rounded-2xl border border-primary/20 shadow-sm shrink-0">
+            <Bell className="h-7 w-7 sm:h-8 sm:w-8 text-primary" />
           </div>
-          <div className="space-y-1">
+          <div className="space-y-1 min-w-0">
             <p className="text-[10px] font-black uppercase tracking-[0.2em] text-muted-foreground">
               {t.notificationsPage.eyebrow}
             </p>
-            <h1 className="text-3xl font-black tracking-tight text-foreground font-headline">
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-foreground font-headline">
               {t.notificationsPage.title}
             </h1>
-            <p className="text-sm text-muted-foreground">
+            <p className="text-xs sm:text-sm text-muted-foreground">
               {t.notificationsPage.subtitle}
             </p>
           </div>
         </div>
 
-        {isAdmin && (
-          <Button
-            onClick={() => setIsBroadcastModalOpen(true)}
-            className="h-10 px-4 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-sm"
-          >
-            <Plus className="h-4 w-4 mr-1.5" /> {t.notificationsPage.broadcastBtn}
-          </Button>
-        )}
+        <div className="flex items-center gap-2 w-full sm:w-auto">
+          {isAdmin && (
+            <Button
+              onClick={() => setIsBroadcastModalOpen(true)}
+              className="w-full sm:w-auto h-10 px-4 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-sm"
+            >
+              <Plus className="h-4 w-4 mr-1.5" /> {t.notificationsPage.broadcastBtn}
+            </Button>
+          )}
+        </div>
       </div>
 
-      {/* Exact Option A Alert Cards Showcase & Quick Trigger */}
-      <div className="rounded-[24px] bg-[#F8FAFC] dark:bg-slate-900/60 border border-slate-200/80 dark:border-slate-800 p-5 sm:p-6 shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-          <div>
-            <p className="text-[11px] font-bold uppercase tracking-widest text-slate-400">
-              {t.notificationsPage.optionAHeader}
-            </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {t.notificationsPage.optionASubtitle}
-            </p>
+      {/* Interactive Notification Category Summary Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <button
+          type="button"
+          onClick={() => {
+            setFilter('all');
+            setCategoryFilter('all');
+          }}
+          className={cn(
+            'text-left p-4 rounded-2xl border transition-all cursor-pointer',
+            filter === 'all' && categoryFilter === 'all'
+              ? 'bg-primary/[0.06] border-primary/40 shadow-sm'
+              : 'bg-card border-border hover:border-primary/30'
+          )}
+        >
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+              {t.notificationsPage.catAll}
+            </span>
+            <Bell className="h-4 w-4 text-primary" />
           </div>
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-          {optionASamples.map((sample) => (
-            <div
-              key={sample.id}
-              onClick={() =>
-                toast({
-                  variant: sample.variant,
-                  title: sample.label,
-                })
-              }
-              className="flex flex-col gap-[3px] cursor-pointer group select-none"
-            >
-              {/* Top White Card */}
-              <div className="flex w-full items-center justify-between gap-3.5 rounded-[8px] border border-slate-100 bg-white px-4 py-3.5 text-[#1E293B] shadow-[0_2px_10px_rgba(15,23,42,0.05)] group-hover:shadow-[0_4px_14px_rgba(15,23,42,0.09)] transition-all dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100">
-                <div className="flex items-center gap-3 min-w-0 flex-1">
-                  {renderOptionABadge(sample.variant)}
-                  <span className="text-[13.5px] font-medium text-[#1E293B] dark:text-slate-100 truncate">
-                    {sample.label}
-                  </span>
-                </div>
-                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center text-[#334155] dark:text-slate-400">
-                  <span className="text-lg leading-none font-normal">×</span>
-                </span>
-              </div>
-              {/* Bottom Striped Progress Track */}
-              <div className="h-[5px] w-full rounded-full bg-[#E5E7EB] dark:bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full rounded-full"
-                  style={getOptionABarStyle(sample.variant, sample.pct)}
-                />
-              </div>
-            </div>
-          ))}
-        </div>
+          <p className="text-2xl font-black text-foreground tabular-nums">
+            {formatNumber(categoryCounts.all)}
+          </p>
+          <p className="text-[11px] font-semibold text-muted-foreground mt-0.5">
+            {formatNumber(unreadCount)} {t.notificationsPage.unreadTag.replace('• ', '')}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setFilter('all');
+            setCategoryFilter('announcement');
+          }}
+          className={cn(
+            'text-left p-4 rounded-2xl border transition-all cursor-pointer',
+            categoryFilter === 'announcement'
+              ? 'bg-blue-500/[0.07] border-blue-500/40 shadow-sm'
+              : 'bg-card border-border hover:border-blue-500/30'
+          )}
+        >
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+              {t.notificationsPage.catAnnouncements}
+            </span>
+            <Megaphone className="h-4 w-4 text-blue-500" />
+          </div>
+          <p className="text-2xl font-black text-foreground tabular-nums">
+            {formatNumber(categoryCounts.announcement)}
+          </p>
+          <p className="text-[11px] font-semibold text-blue-600 dark:text-blue-400 mt-0.5">
+            {t.notificationsPage.broadcastTag}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setFilter('all');
+            setCategoryFilter('message');
+          }}
+          className={cn(
+            'text-left p-4 rounded-2xl border transition-all cursor-pointer',
+            categoryFilter === 'message'
+              ? 'bg-amber-500/[0.07] border-amber-500/40 shadow-sm'
+              : 'bg-card border-border hover:border-amber-500/30'
+          )}
+        >
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+              {t.notificationsPage.catMessages}
+            </span>
+            <MessageSquare className="h-4 w-4 text-amber-500" />
+          </div>
+          <p className="text-2xl font-black text-foreground tabular-nums">
+            {formatNumber(categoryCounts.message)}
+          </p>
+          <p className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5">
+            {t.notificationsPage.openTerminalLink}
+          </p>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setFilter('all');
+            setCategoryFilter('personal');
+          }}
+          className={cn(
+            'text-left p-4 rounded-2xl border transition-all cursor-pointer',
+            categoryFilter === 'personal'
+              ? 'bg-emerald-500/[0.07] border-emerald-500/40 shadow-sm'
+              : 'bg-card border-border hover:border-emerald-500/30'
+          )}
+        >
+          <div className="flex items-center justify-between mb-1.5">
+            <span className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+              {t.notificationsPage.catPersonal}
+            </span>
+            <Sparkles className="h-4 w-4 text-emerald-500" />
+          </div>
+          <p className="text-2xl font-black text-foreground tabular-nums">
+            {formatNumber(categoryCounts.personal)}
+          </p>
+          <p className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 mt-0.5">
+            {t.notificationsPage.eyebrow}
+          </p>
+        </button>
       </div>
 
       <div className="bg-card p-4 rounded-2xl border border-border shadow-sm space-y-4">
-        <div className="flex flex-col sm:flex-row items-center justify-between gap-4">
+        <div className="flex flex-col sm:flex-row items-center justify-between gap-3">
           <Tabs
             value={filter}
             onValueChange={(v: any) => setFilter(v)}
@@ -586,16 +773,16 @@ export default function NotificationsPage() {
               onClick={markAllRead}
               disabled={unreadCount === 0}
             >
-              <CheckCheck className="mr-2 h-3.5 w-3.5" /> {t.notificationsPage.markAllReadBtn}
+              <CheckCheck className="mr-1.5 h-3.5 w-3.5" /> {t.notificationsPage.markAllReadBtn}
             </Button>
             <Button
               variant="outline"
               size="sm"
               className="flex-1 sm:flex-none font-bold text-[10px] uppercase tracking-widest border-destructive/20 text-destructive bg-background hover:bg-destructive/5"
               onClick={clearAll}
-              disabled={!notifications?.length}
+              disabled={combinedItems.length === 0}
             >
-              <Trash2 className="mr-2 h-3.5 w-3.5" /> {t.notificationsPage.clearHistoryBtn}
+              <Trash2 className="mr-1.5 h-3.5 w-3.5" /> {t.notificationsPage.clearHistoryBtn}
             </Button>
           </div>
         </div>
@@ -643,25 +830,28 @@ export default function NotificationsPage() {
         {paginatedItems.length > 0 ? (
           paginatedItems.map((item) => {
             const variant = getOptionAVariant(item);
-            const canDelete =
-              item.category === 'personal' || (item.category === 'announcement' && isAdmin);
 
             return (
-              <div key={item.id} className="flex flex-col gap-[3px] w-full group">
-                {/* Top White Card (Exact Option A) */}
+              <div key={`${item.category}-${item.id}`} className="flex flex-col gap-[3px] w-full group">
+                {/* Top Card */}
                 <div
                   className={cn(
-                    'flex w-full items-center justify-between gap-3.5 rounded-[8px] border border-slate-100 bg-white px-4 py-3.5 text-[#1E293B] shadow-[0_2px_10px_rgba(15,23,42,0.05)] transition-all hover:shadow-[0_4px_14px_rgba(15,23,42,0.08)] dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100',
-                    !item.isRead && 'ring-1 ring-slate-200 dark:ring-slate-700'
+                    'flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-[10px] border border-slate-100 bg-white px-4 py-3.5 text-[#1E293B] shadow-[0_2px_10px_rgba(15,23,42,0.05)] transition-all hover:shadow-[0_4px_14px_rgba(15,23,42,0.08)] dark:border-slate-800 dark:bg-slate-900 dark:text-slate-100',
+                    !item.isRead && 'ring-1 ring-primary/30 dark:ring-primary/40 bg-blue-50/15 dark:bg-slate-900'
                   )}
                 >
-                  <div className="flex items-center gap-3.5 min-w-0 flex-1">
+                  <div className="flex items-start sm:items-center gap-3.5 min-w-0 flex-1">
                     {renderOptionABadge(variant)}
                     <div className="flex flex-col min-w-0 flex-1">
                       <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-[13.5px] font-medium text-[#1E293B] dark:text-slate-100 leading-snug">
+                        <h3 className="text-[13.5px] font-semibold text-[#1E293B] dark:text-slate-100 leading-snug break-words">
                           {item.title}
                         </h3>
+                        {item.category === 'announcement' && item.isPinned && (
+                          <span className="inline-flex items-center gap-1 text-[9px] font-bold uppercase bg-amber-500/15 text-amber-700 dark:text-amber-300 px-2 py-0.5 rounded-full">
+                            <Pin className="h-2.5 w-2.5" /> Pinned
+                          </span>
+                        )}
                         {item.category === 'announcement' && (
                           <span className="text-[9px] font-bold uppercase bg-blue-50 text-[#0066FF] dark:bg-blue-950/60 dark:text-blue-300 px-2 py-0.5 rounded-full">
                             {t.notificationsPage.broadcastTag}
@@ -673,38 +863,60 @@ export default function NotificationsPage() {
                           </span>
                         )}
                         {!item.isRead && (
-                          <span className="text-[9px] font-bold uppercase text-[#0066FF]">
+                          <span className="text-[9px] font-bold uppercase text-[#0066FF] dark:text-blue-400">
                             {t.notificationsPage.unreadTag}
                           </span>
                         )}
-                        <span className="text-[10px] text-slate-400 ml-auto">
-                          {formatDate(item.createdAt, { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit' })}
+                        <span className="text-[10px] text-slate-400 sm:ml-auto">
+                          {formatDate(item.createdAt, {
+                            month: 'short',
+                            day: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
                         </span>
                       </div>
                       {item.message && (
-                        <p className="text-[12px] text-slate-500 dark:text-slate-400 leading-snug mt-0.5">
+                        <p className="text-[12px] text-slate-600 dark:text-slate-300 leading-relaxed mt-1 break-words">
                           {item.message}
                         </p>
+                      )}
+                      {item.category === 'announcement' && (item.targetRegion || item.targetRole) && (
+                        <div className="flex flex-wrap items-center gap-3 mt-1.5 text-[10px] text-muted-foreground">
+                          <span className="inline-flex items-center gap-1 font-semibold">
+                            <Globe className="h-3 w-3" />
+                            {item.targetRegion || t.adminAnnouncements.globalSectorText}
+                          </span>
+                          <span className="inline-flex items-center gap-1 font-semibold">
+                            <Users className="h-3 w-3" />
+                            {item.targetRole === 'admin'
+                              ? t.adminAnnouncements.rankAdmin
+                              : item.targetRole === 'reviewer'
+                              ? t.adminAnnouncements.rankReviewer
+                              : t.adminAnnouncements.allUnitsText}
+                          </span>
+                        </div>
                       )}
                       {item.actionHref && (
                         <div className="pt-2">
                           <Link
                             href={item.actionHref}
-                            className="inline-flex items-center text-[11px] font-semibold text-[#0066FF] hover:underline"
+                            className="inline-flex items-center text-[11px] font-semibold text-[#0066FF] dark:text-blue-400 hover:underline"
                           >
-                            {t.notificationsPage.openTerminalLink} <ArrowRight className="ml-1 h-3 w-3" />
+                            {item.actionLabel || t.notificationsPage.openTerminalLink}{' '}
+                            <ArrowRight className="ml-1 h-3 w-3" />
                           </Link>
                         </div>
                       )}
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-1 shrink-0">
+                  <div className="flex items-center justify-end gap-1.5 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-slate-100 dark:border-slate-800">
                     {!item.isRead && (
                       <button
                         type="button"
                         onClick={() => markSingleItemRead(item)}
-                        className="inline-flex h-6 px-2 items-center justify-center rounded text-[10px] font-semibold text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                        className="inline-flex h-7 px-2.5 items-center justify-center rounded-md text-[10px] font-bold bg-slate-100 hover:bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-slate-700 cursor-pointer transition-colors"
                         title={t.notificationsPage.markReadTooltip}
                       >
                         {t.notificationsPage.readBtn}
@@ -712,18 +924,16 @@ export default function NotificationsPage() {
                     )}
                     <button
                       type="button"
-                      onClick={() =>
-                        canDelete ? deleteSingleItem(item) : markSingleItemRead(item)
-                      }
-                      className="inline-flex h-6 w-6 items-center justify-center text-[#334155] hover:text-slate-950 dark:text-slate-400 dark:hover:text-white transition-colors cursor-pointer"
-                      title={canDelete ? t.notificationsPage.dismissTooltip : t.notificationsPage.acknowledgeTooltip}
+                      onClick={() => dismissOrDeleteSingleItem(item)}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[#334155] hover:bg-rose-50 hover:text-rose-600 dark:text-slate-400 dark:hover:bg-rose-950/40 dark:hover:text-rose-400 transition-colors cursor-pointer"
+                      title={t.notificationsPage.dismissTooltip}
                     >
                       <span className="text-lg leading-none font-normal">×</span>
                     </button>
                   </div>
                 </div>
 
-                {/* Bottom Striped Progress Track (Exact Option A) */}
+                {/* Bottom Striped Progress Track */}
                 <div className="h-[5px] w-full rounded-full bg-[#E5E7EB] dark:bg-slate-800 overflow-hidden">
                   <div
                     className="h-full rounded-full transition-all duration-500"
@@ -734,19 +944,19 @@ export default function NotificationsPage() {
             );
           })
         ) : (
-          <div className="flex flex-col items-center justify-center py-20 bg-card rounded-[24px] border border-dashed border-border shadow-inner">
+          <div className="flex flex-col items-center justify-center py-20 bg-card rounded-[24px] border border-dashed border-border shadow-inner px-4 text-center">
             <div className="p-5 bg-muted rounded-full border border-border shadow-sm mb-4">
               <Bell className="h-10 w-10 text-muted-foreground/30" />
             </div>
             <h3 className="text-lg font-bold text-foreground mb-1">{t.notificationsPage.emptyTitle}</h3>
-            <p className="text-xs text-muted-foreground font-medium">
+            <p className="text-xs text-muted-foreground font-medium max-w-md">
               {t.notificationsPage.emptyDesc}
             </p>
           </div>
         )}
 
         {totalPages > 1 && (
-          <div className="flex flex-col sm:flex-row items-center justify-between px-6 py-6 bg-card border border-border rounded-[32px] shadow-sm gap-6 mt-8">
+          <div className="flex flex-col sm:flex-row items-center justify-between px-4 sm:px-6 py-5 bg-card border border-border rounded-[24px] sm:rounded-[32px] shadow-sm gap-4 mt-8">
             <div className="flex items-center gap-3">
               <div className="p-2 bg-primary/10 rounded-lg">
                 <Activity className="h-4 w-4 text-primary" />
@@ -786,7 +996,7 @@ export default function NotificationsPage() {
         )}
       </div>
 
-      <div className="p-6 bg-primary/[0.03] border border-primary/10 rounded-[32px] flex items-center gap-4">
+      <div className="p-5 sm:p-6 bg-primary/[0.03] border border-primary/10 rounded-[24px] sm:rounded-[32px] flex items-center gap-4">
         <ShieldCheck className="h-6 w-6 text-primary shrink-0 opacity-40" />
         <p className="text-[10px] text-foreground font-bold uppercase leading-relaxed tracking-widest">
           {t.notificationsPage.footerNote}
@@ -797,8 +1007,8 @@ export default function NotificationsPage() {
       <Dialog open={isBroadcastModalOpen} onOpenChange={setIsBroadcastModalOpen}>
         <DialogContent className="max-w-md rounded-3xl">
           <DialogHeader>
-            <DialogTitle className="flex items-center gap-2 font-black uppercase tracking-tight">
-              <Megaphone className="h-5 w-5 text-primary" />
+            <DialogTitle className="flex items-center gap-2 font-black uppercase tracking-tight pr-6">
+              <Megaphone className="h-5 w-5 text-primary shrink-0" />
               {t.notificationsPage.modalTitle}
             </DialogTitle>
             <DialogDescription>
@@ -817,6 +1027,56 @@ export default function NotificationsPage() {
                 className="rounded-xl"
               />
             </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+                  {t.adminAnnouncements.classificationLabel}
+                </label>
+                <Select value={broadcastType} onValueChange={(v: any) => setBroadcastType(v)}>
+                  <SelectTrigger className="rounded-xl text-xs font-bold">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="info" className="text-xs font-bold">
+                      {t.adminAnnouncements.typeInfo}
+                    </SelectItem>
+                    <SelectItem value="alert" className="text-xs font-bold">
+                      {t.adminAnnouncements.typeAlert}
+                    </SelectItem>
+                    <SelectItem value="update" className="text-xs font-bold">
+                      {t.adminAnnouncements.typeUpdate}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+                  {t.adminAnnouncements.targetRankLabel}
+                </label>
+                <Select
+                  value={broadcastTargetRole}
+                  onValueChange={(v: any) => setBroadcastTargetRole(v)}
+                >
+                  <SelectTrigger className="rounded-xl text-xs font-bold">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all" className="text-xs font-bold">
+                      {t.adminAnnouncements.rankAll}
+                    </SelectItem>
+                    <SelectItem value="reviewer" className="text-xs font-bold">
+                      {t.adminAnnouncements.rankReviewer}
+                    </SelectItem>
+                    <SelectItem value="admin" className="text-xs font-bold">
+                      {t.adminAnnouncements.rankAdmin}
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
             <div className="space-y-1.5">
               <label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
                 {t.notificationsPage.broadcastContentLabel}
@@ -830,18 +1090,18 @@ export default function NotificationsPage() {
               />
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter className="gap-2">
             <Button
               variant="outline"
               onClick={() => setIsBroadcastModalOpen(false)}
-              className="rounded-xl text-xs font-bold"
+              className="w-full sm:w-auto rounded-xl text-xs font-bold"
             >
               {t.common.cancel}
             </Button>
             <Button
               onClick={handlePublishBroadcast}
               disabled={isPublishing || !broadcastTitle.trim() || !broadcastContent.trim()}
-              className="rounded-xl text-xs font-bold"
+              className="w-full sm:w-auto rounded-xl text-xs font-bold"
             >
               {isPublishing ? <Loader2 className="h-4 w-4 animate-spin mr-1.5" /> : null}
               {t.notificationsPage.publishBroadcastBtn}

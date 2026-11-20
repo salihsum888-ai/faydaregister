@@ -36,7 +36,7 @@ import {
   FileText,
   ExternalLink,
 } from 'lucide-react';
-import { Registration, RegistrationStatus, UserProfile } from '@/lib/types';
+import { Registration, RegistrationStatus, UserProfile, SystemSettings } from '@/lib/types';
 import { StatusBadge } from '@/components/dashboard/status-badge';
 import { RegistrationFormModal } from '@/components/registrations/registration-form-modal';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -102,7 +102,7 @@ import { useTranslation } from '@/i18n/language-provider';
 import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
-import { cn } from '@/lib/utils';
+import { cn, safeParseDate, safeFormatDate, safeTimeMs } from '@/lib/utils';
 
 const START_DATE = new Date(2025, 6, 1); // July 1, 2025
 
@@ -122,9 +122,9 @@ function getInstitutionLabel(reg: Registration): string {
   return (reg.institutionName || reg.schoolName || '').trim();
 }
 
-const getThresholdColor = (value: number) => {
-  if (value >= 85) return '#10b981'; // Green
-  if (value >= 80) return '#f59e0b'; // Yellow
+const getThresholdColor = (value: number, targetPct = 85) => {
+  if (value >= targetPct) return '#10b981'; // Green
+  if (value >= Math.max(75, targetPct - 5)) return '#f59e0b'; // Yellow
   return '#ef4444'; // Red
 };
 
@@ -139,6 +139,7 @@ function MetricGauge({
   inverseTrend = false,
   isActive = false,
   isSuccessGauge = false,
+  slaTargetPct = 85,
   onClick,
 }: any) {
   const { t, formatNumber } = useTranslation();
@@ -148,9 +149,9 @@ function MetricGauge({
   const isGood = inverseTrend ? trend < 0 : trend > 0;
 
   const tooltipText = isSuccessGauge
-    ? value >= 85
+    ? value >= slaTargetPct
       ? t.intelMatrix.tooltipElite
-      : value >= 80
+      : value >= Math.max(75, slaTargetPct - 5)
       ? t.intelMatrix.tooltipCaution
       : t.intelMatrix.tooltipCritical
     : t.intelMatrix.tooltipInspect
@@ -300,6 +301,13 @@ function PerformanceContent() {
 
   const isAdmin = currentUserProfile?.role === 'admin';
 
+  const brandingRef = useMemoFirebase(() => {
+    if (!db) return null;
+    return doc(db, 'system_settings', 'branding');
+  }, [db]);
+  const { data: branding } = useDoc<SystemSettings>(brandingRef);
+  const slaTargetPct = branding?.slaTargetPct || 85;
+
   // Initialize scope: if URL has ?officerId=..., use that; otherwise Admins default to 'GLOBAL' and Officers default to their own uid
   useEffect(() => {
     if (isCurrentUserProfileLoading || !user) return;
@@ -403,7 +411,7 @@ function PerformanceContent() {
     const filterByPeriod = (p: string) =>
       p === 'ALL'
         ? registrations
-        : registrations.filter((r) => format(new Date(r.submissionDate), 'yyyy-MM') === p);
+        : registrations.filter((r) => safeFormatDate(r.submissionDate, 'yyyy-MM', '') === p);
 
     const currItems = filterByPeriod(selectedMonth);
     const prevItems = isAllTime ? [] : filterByPeriod(prevMonthStr);
@@ -495,14 +503,23 @@ function PerformanceContent() {
       individualRejectionRate: calcExactRate(indRejected, indItems.length),
     };
 
-    // SLA Target Gap Calculation (85.00% Elite Target)
-    // Needed processed records X so that (processed + X) / (total + X) >= 0.85 => X >= (0.85*total - processed) / 0.15
+    // Queue-Aware SLA Target Gap Calculation
+    // First converts existing Processing/Pending records in the queue (total stays constant),
+    // and only requires additional new registrations if Rejected/Failed records exceed (100% - SLA%).
+    const targetFraction = Math.min(0.99, Math.max(0.01, slaTargetPct / 100));
+    const neededAtCurrentTotal = Math.ceil(targetFraction * currMetrics.total) - currMetrics.processed;
     const neededForElite =
-      currMetrics.successRate >= 85
+      currMetrics.total === 0 || currMetrics.successRate >= slaTargetPct
         ? 0
-        : Math.max(
+        : neededAtCurrentTotal <= currMetrics.processing
+        ? Math.max(1, neededAtCurrentTotal)
+        : currMetrics.processing +
+          Math.max(
             1,
-            Math.ceil((0.85 * currMetrics.total - currMetrics.processed) / 0.15)
+            Math.ceil(
+              (targetFraction * currMetrics.total - (currMetrics.processed + currMetrics.processing)) /
+                (1 - targetFraction)
+            )
           );
 
     const hasPrevData = prevMetrics.total > 0;
@@ -529,7 +546,10 @@ function PerformanceContent() {
     let peakDay = null;
 
     const trendData = daysInterval.map((day) => {
-      const dayRegs = currItems.filter((r) => isSameDay(new Date(r.submissionDate), day));
+      const dayRegs = currItems.filter((r) => {
+        const d = safeParseDate(r.submissionDate);
+        return d ? isSameDay(d, day) : false;
+      });
       const count = dayRegs.length;
 
       if (count > peakCount) {
@@ -556,7 +576,7 @@ function PerformanceContent() {
       peakDay: peakDay && peakCount > 0 ? format(peakDay, 'MMMM dd') : 'No Activity',
       peakAmount: peakCount > 0 ? peakCount : 0,
     };
-  }, [registrations, selectedMonth, mounted]);
+  }, [registrations, selectedMonth, mounted, slaTargetPct]);
 
   // Step 5: Available Sectors/Locations & Periods for Side-by-Side Comparison
   const availableSectors = useMemo(() => {
@@ -577,10 +597,11 @@ function PerformanceContent() {
 
   useEffect(() => {
     if (comparisonOptions.length === 0) return;
+    const values = new Set(comparisonOptions.map((o) => o.value));
     const first = comparisonOptions[0]?.value || '';
     const second = comparisonOptions[1]?.value || first;
-    setCompareLeftKey(first);
-    setCompareRightKey(second);
+    setCompareLeftKey((prev) => (prev && values.has(prev) ? prev : first));
+    setCompareRightKey((prev) => (prev && values.has(prev) ? prev : second));
   }, [compareMode, comparisonOptions]);
 
   const sideBySideComparison = useMemo(() => {
@@ -590,7 +611,7 @@ function PerformanceContent() {
         if (compareMode === 'SECTOR') {
           return (r.location || 'Primary Sector').split(',')[0].trim() === key;
         }
-        return format(new Date(r.submissionDate), 'yyyy-MM') === key;
+        return safeFormatDate(r.submissionDate, 'yyyy-MM', '') === key;
       });
       const processed = items.filter((r) => r.status === 'Processed').length;
       const processing = items.filter(
@@ -600,7 +621,9 @@ function PerformanceContent() {
       const failed = items.filter((r) => r.status === 'Failed').length;
       const exactTotal = processed + processing + rejected + failed;
       const uniqueDays = new Set(
-        items.map((r) => format(new Date(r.submissionDate), 'yyyy-MM-dd'))
+        items
+          .map((r) => safeFormatDate(r.submissionDate, 'yyyy-MM-dd', ''))
+          .filter(Boolean)
       ).size;
       const dailyAvg = uniqueDays > 0 ? Number((exactTotal / uniqueDays).toFixed(1)) : 0;
       return {
@@ -649,12 +672,12 @@ function PerformanceContent() {
       .filter(
         (r) =>
           !q ||
-          r.applicantName.toLowerCase().includes(q) ||
-          r.id.toLowerCase().includes(q) ||
+          (r.applicantName || '').toLowerCase().includes(q) ||
+          (r.id || '').toLowerCase().includes(q) ||
           (r.rejectionReason || '').toLowerCase().includes(q) ||
           getInstitutionLabel(r).toLowerCase().includes(q)
       )
-      .sort((a, b) => new Date(b.submissionDate).getTime() - new Date(a.submissionDate).getTime());
+      .sort((a, b) => safeTimeMs(b.submissionDate) - safeTimeMs(a.submissionDate));
   }, [stats?.currItems, auditStatusFilter, selectedReasonFilter, searchTerm]);
 
   useEffect(() => {
@@ -794,7 +817,7 @@ function PerformanceContent() {
       '29-Digit RID': r.id,
       Applicant: r.applicantName,
       Origin: getInstitutionLabel(r) || 'Individual',
-      Date: format(new Date(r.submissionDate), 'yyyy-MM-dd'),
+      Date: safeFormatDate(r.submissionDate, 'yyyy-MM-dd'),
       Status: r.status,
       'Rejection / Failure Reason': r.rejectionReason || 'N/A',
       Location: r.location,
@@ -847,7 +870,7 @@ function PerformanceContent() {
       r.id,
       r.applicantName,
       getInstitutionLabel(r) || 'Individual',
-      format(new Date(r.submissionDate), 'MMM dd, yyyy'),
+      safeFormatDate(r.submissionDate, 'MMM dd, yyyy'),
       r.status,
       r.rejectionReason || '-',
     ]);
@@ -1001,9 +1024,9 @@ function PerformanceContent() {
               <div
                 className={cn(
                   'h-12 w-12 rounded-2xl flex items-center justify-center shrink-0',
-                  stats.successRate >= 85
+                  stats.successRate >= slaTargetPct
                     ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                    : stats.successRate >= 80
+                    : stats.successRate >= Math.max(75, slaTargetPct - 5)
                     ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
                     : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
                 )}
@@ -1013,27 +1036,21 @@ function PerformanceContent() {
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-xs font-black uppercase tracking-wider text-foreground">
-                    {t.performancePage.kpiSuccessTitle}: 85.00%
+                    {t.performancePage.kpiSuccessTitle}: {slaTargetPct.toFixed(2)}%
                   </span>
                   <span
                     className={cn(
                       'px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider tabular-nums',
-                      stats.successRate >= 85
+                      stats.neededForElite === 0
                         ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                         : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                     )}
                   >
-                    {stats.successRate >= 85
-                      ? t.performancePage.slaAchievedBadge
-                      : t.performancePage.slaNeededBadge.replace(
-                          '{count}',
-                          String(
-                            Math.max(
-                              1,
-                              Math.ceil((0.85 * stats.total - stats.processed) / 0.15)
-                            )
-                          )
-                        )}
+                    {stats.neededForElite === 0
+                      ? t.performancePage.slaAchievedBadge.replace('85%', `${slaTargetPct}%`)
+                      : t.performancePage.slaNeededBadge
+                          .replace('{count}', String(stats.neededForElite))
+                          .replace('85%', `${slaTargetPct}%`)}
                   </span>
                 </div>
                 <p className="text-xs text-muted-foreground mt-0.5">
@@ -1073,12 +1090,13 @@ function PerformanceContent() {
               value={stats.successRate}
               count={stats.processed}
               totalCount={stats.total}
-              color={getThresholdColor(stats.successRate)}
+              color={getThresholdColor(stats.successRate, slaTargetPct)}
               icon={CheckCircle2}
               trend={stats.trends.processed}
               description={t.performancePage.kpiSuccessDesc}
               inverseTrend={false}
               isSuccessGauge={true}
+              slaTargetPct={slaTargetPct}
               isActive={auditStatusFilter === 'Processed'}
               onClick={() =>
                 setAuditStatusFilter((prev) => (prev === 'Processed' ? 'ALL' : 'Processed'))
@@ -1563,7 +1581,7 @@ function PerformanceContent() {
                   {t.performancePage.velocitySubPrefix}{' '}
                   {selectedMonth === 'ALL'
                     ? format(new Date(), 'MMMM yyyy')
-                    : format(new Date(selectedMonth + '-01'), 'MMMM yyyy')}
+                    : safeFormatDate(selectedMonth + '-01', 'MMMM yyyy', selectedMonth)}
                 </p>
               </div>
               <div className="clay-badge h-9 w-9 rounded-xl bg-slate-100 dark:bg-slate-800 flex items-center justify-center">
@@ -2000,17 +2018,17 @@ function PerformanceContent() {
 
       {/* Audit Deep-Dive Modal */}
       <Dialog open={!!selectedRejection} onOpenChange={(o) => !o && setSelectedRejection(null)}>
-        <DialogContent className="sm:max-w-[600px] p-0 overflow-hidden rounded-[32px] border-none shadow-2xl bg-popover">
+        <DialogContent className="sm:max-w-[600px] p-0 overflow-hidden rounded-[24px] sm:rounded-[32px] border-none shadow-2xl bg-popover">
           {selectedRejection && (
             <>
-              <DialogHeader className="p-6 md:p-8 border-b border-border bg-muted/30">
-                <div className="flex items-center justify-between w-full">
-                  <div className="flex items-center gap-3 md:gap-4">
-                    <div className="p-2 md:p-3 bg-rose-500/10 rounded-2xl">
+              <DialogHeader className="p-4 sm:p-6 md:p-8 border-b border-border bg-muted/30">
+                <div className="flex flex-wrap items-center justify-between gap-2 w-full pr-8">
+                  <div className="flex items-center gap-3 md:gap-4 min-w-0">
+                    <div className="p-2 md:p-3 bg-rose-500/10 rounded-2xl shrink-0">
                       <ShieldAlert className="h-5 w-5 md:h-6 md:w-6 text-rose-500" />
                     </div>
-                    <div>
-                      <DialogTitle className="text-lg md:text-xl font-black text-foreground uppercase tracking-tighter">
+                    <div className="min-w-0 text-left">
+                      <DialogTitle className="text-base sm:text-lg md:text-xl font-black text-foreground uppercase tracking-tighter">
                         {t.performancePage.deepDiveTitle}
                       </DialogTitle>
                       <DialogDescription className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
@@ -2021,13 +2039,13 @@ function PerformanceContent() {
                   <StatusBadge status={selectedRejection.status} className="scale-90" />
                 </div>
               </DialogHeader>
-              <div className="p-6 md:p-8 space-y-6 bg-card">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
+              <div className="p-4 sm:p-6 md:p-8 space-y-5 sm:space-y-6 bg-card">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
                   <div className="space-y-1">
                     <p className="text-[9px] font-black text-muted-foreground uppercase tracking-widest flex items-center gap-1.5">
                       <User className="h-3 w-3" /> {t.performancePage.applicantIdentityLabel}
                     </p>
-                    <p className="text-sm font-black text-foreground">
+                    <p className="text-sm font-black text-foreground break-words">
                       {selectedRejection.applicantName}
                     </p>
                   </div>
@@ -2049,11 +2067,11 @@ function PerformanceContent() {
                   </div>
                 </div>
                 {selectedRejection.rejectionReason && (
-                  <div className="p-5 bg-rose-500/5 border border-rose-500/10 rounded-2xl space-y-2">
+                  <div className="p-4 sm:p-5 bg-rose-500/5 border border-rose-500/10 rounded-2xl space-y-2">
                     <p className="text-[9px] font-black text-rose-600 uppercase tracking-widest">
                       {t.performancePage.rejectionReasonLabel}
                     </p>
-                    <p className="text-base font-bold text-rose-700 dark:text-rose-400 leading-tight">
+                    <p className="text-sm sm:text-base font-bold text-rose-700 dark:text-rose-400 leading-tight break-words">
                       {selectedRejection.rejectionReason}
                     </p>
                   </div>
@@ -2062,13 +2080,13 @@ function PerformanceContent() {
                   <p className="text-[9px] font-black text-muted-foreground uppercase tracking-widest">
                     {t.performancePage.submissionPayloadLabel}
                   </p>
-                  <div className="p-5 bg-muted/50 rounded-[24px] border border-border italic text-sm font-medium">
+                  <div className="p-4 sm:p-5 bg-muted/50 rounded-[20px] sm:rounded-[24px] border border-border italic text-sm font-medium break-words">
                     &ldquo;{selectedRejection.content || '—'}&rdquo;
                   </div>
                 </div>
               </div>
-              <DialogFooter className="p-4 border-t border-border bg-muted/30 flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
+              <DialogFooter className="p-4 border-t border-border bg-muted/30 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5">
+                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                   <Button
                     type="button"
                     variant="outline"
@@ -2078,7 +2096,7 @@ function PerformanceContent() {
                       setSelectedRejection(null);
                       router.push(`/status-check?rid=${encodeURIComponent(rid)}`);
                     }}
-                    className="rounded-xl text-xs font-bold"
+                    className="w-full sm:w-auto h-10 rounded-xl text-xs font-bold"
                   >
                     <ExternalLink className="h-3.5 w-3.5 mr-1.5" /> {t.performancePage.verifyInStatusCheckBtn}
                   </Button>
@@ -2088,7 +2106,7 @@ function PerformanceContent() {
                       type="button"
                       size="sm"
                       onClick={() => handleQuickResolveRecord(selectedRejection, 'Processed')}
-                      className="rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-wider"
+                      className="w-full sm:w-auto h-10 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black uppercase tracking-wider"
                     >
                       <CheckCircle2 className="h-3.5 w-3.5 mr-1.5" /> {t.performancePage.reVerifyApproveBtn}
                     </Button>
@@ -2096,7 +2114,7 @@ function PerformanceContent() {
                 </div>
                 <Button
                   onClick={() => setSelectedRejection(null)}
-                  className="font-black text-[10px] uppercase tracking-widest h-10 px-6 rounded-xl"
+                  className="w-full sm:w-auto font-black text-[10px] uppercase tracking-widest h-10 px-6 rounded-xl"
                 >
                   {t.performancePage.closeReportBtn}
                 </Button>

@@ -66,7 +66,7 @@ import {
   Clock,
 } from 'lucide-react';
 import { Skeleton } from '@/components/ui/skeleton';
-import { cn } from '@/lib/utils';
+import { cn, safeTimeMs } from '@/lib/utils';
 import { format, isToday, isYesterday, isSameDay } from 'date-fns';
 import {
   Message,
@@ -106,12 +106,7 @@ import { useToast } from '@/hooks/use-toast';
 import { useTranslation } from '@/i18n/language-provider';
 import { isUserTrulyOnline, formatRealTimePresence, PresenceLabels } from '@/lib/presence';
 
-const getTs = (d: any): number => {
-  if (!d) return 0;
-  if (typeof d === 'string') return new Date(d).getTime();
-  if (d.toDate) return d.toDate().getTime();
-  return new Date(d).getTime();
-};
+const getTs = (d: any): number => safeTimeMs(d);
 
 export default function CommunicationPage() {
   const { user, isUserLoading } = useUser();
@@ -245,8 +240,8 @@ export default function CommunicationPage() {
         if (!q) return true;
         const inst = (r.institutionName || r.schoolName || '').toLowerCase();
         return (
-          r.applicantName.toLowerCase().includes(q) ||
-          r.id.toLowerCase().includes(q) ||
+          (r.applicantName || '').toLowerCase().includes(q) ||
+          (r.id || '').toLowerCase().includes(q) ||
           (r.phone || '').toLowerCase().includes(q) ||
           inst.includes(q)
         );
@@ -1109,8 +1104,11 @@ export default function CommunicationPage() {
     });
   };
 
-  const handleStartCall = (callType: 'voice' | 'video') => {
-    if (!db || !user || !activeConv) return;
+  const handleStartCall = (callType: 'voice' | 'video', targetConv?: Conversation) => {
+    const conv = targetConv || activeConv;
+    if (!db || !user || !conv) return;
+
+    setActiveConvId(conv.id);
 
     const senderFullName =
       currentUserProfile?.fullName || user.email?.split('@')[0] || 'Official';
@@ -1118,10 +1116,10 @@ export default function CommunicationPage() {
 
     // If there is already a live/ringing call on this conversation, join it instead of overwriting
     if (
-      activeConv.activeCall &&
-      (activeConv.activeCall.status === 'ringing' || activeConv.activeCall.status === 'active')
+      conv.activeCall &&
+      (conv.activeCall.status === 'ringing' || conv.activeCall.status === 'active')
     ) {
-      handleAcceptIncomingCall(activeConv, callType === 'video');
+      handleAcceptIncomingCall(conv, callType === 'video');
       return;
     }
 
@@ -1139,14 +1137,14 @@ export default function CommunicationPage() {
 
     const newCall: CallSession = {
       id: callId,
-      conversationId: activeConv.id,
-      conversationName: getConvName(activeConv),
-      conversationType: activeConv.type,
+      conversationId: conv.id,
+      conversationName: getConvName(conv),
+      conversationType: conv.type,
       callType,
       status: 'ringing',
       callerId: user.uid,
       callerName: senderFullName,
-      targetMemberIds: activeConv.members || [user.uid],
+      targetMemberIds: conv.members || [user.uid],
       activeParticipantIds: [user.uid],
       participants: {
         [user.uid]: myParticipant,
@@ -1154,18 +1152,18 @@ export default function CommunicationPage() {
       startedAt: nowIso,
     };
 
-    updateDocumentNonBlocking(doc(db, 'conversations', activeConv.id), {
+    updateDocumentNonBlocking(doc(db, 'conversations', conv.id), {
       activeCall: newCall,
     });
 
-    postCallLogMessage(activeConv.id, callType, 'started');
+    postCallLogMessage(conv.id, callType, 'started');
 
     toast({
       title: t.communication.toastCallInitTitle.replace(
         '{type}',
         callType === 'video' ? t.communication.videoLabel : t.communication.voiceLabel
       ),
-      description: t.communication.toastCallInitDesc.replace('{name}', getConvName(activeConv)),
+      description: t.communication.toastCallInitDesc.replace('{name}', getConvName(conv)),
     });
   };
 
@@ -1858,10 +1856,7 @@ export default function CommunicationPage() {
                               size="icon"
                               variant="outline"
                               onClick={() => {
-                                setActiveConvId(conv.id);
-                                setTimeout(() => {
-                                  handleStartCall(data.callType);
-                                }, 80);
+                                handleStartCall(data.callType, conv);
                               }}
                               className="h-9 w-9 rounded-xl shrink-0 border-emerald-500/30 text-emerald-600 hover:bg-emerald-500/10"
                               title={t.communication.callBackTooltip.replace(
@@ -3357,7 +3352,7 @@ export default function CommunicationPage() {
 
       {/* Delete Message Confirmation Dialog */}
       <AlertDialog open={isDeleteDialogOpen} onOpenChange={setIsDeleteDialogOpen}>
-        <AlertDialogContent className="rounded-[32px] border-none shadow-2xl bg-popover max-w-sm mx-4">
+        <AlertDialogContent className="rounded-[32px] border-none shadow-2xl bg-popover max-w-sm p-0 overflow-hidden">
           <AlertDialogHeader className="p-6 text-center">
             <AlertDialogTitle className="text-xl font-black uppercase tracking-tight">
               {t.communication.deleteMsgTitle}

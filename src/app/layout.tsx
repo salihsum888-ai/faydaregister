@@ -7,8 +7,11 @@ import { FirebaseClientProvider } from '@/firebase/client-provider';
 import { ThemeProvider } from '@/components/theme-provider';
 import { MfaGuard } from '@/components/auth/mfa-guard';
 import { LanguageProvider } from '@/i18n/language-provider';
+import { BrandingProvider } from '@/components/branding/branding-provider';
+import { GlobalAnnouncementRibbon } from '@/components/branding/global-announcement-ribbon';
+import { MaintenanceGate } from '@/components/branding/maintenance-gate';
 
-const INSTITUTIONAL_ICON = "https://services.eaes.et/NID-Logos/Fayda%20For%20Ethiopia%20logo-%20english-2-01.png";
+const INSTITUTIONAL_ICON = "/fayda-logo.png";
 
 export const metadata: Metadata = {
   title: 'FaydaTrack | Professional Registration Tracking',
@@ -73,13 +76,18 @@ export default function RootLayout({
 
           <LanguageProvider>
             <FirebaseClientProvider>
-              <MfaGuard>
-                <Navbar />
-                <main className="flex-1 w-full max-w-7xl mx-auto pt-6 sm:pt-8 pb-32 md:pb-12 px-4 sm:px-6 lg:px-8 min-w-0 relative z-0">
-                  {children}
-                </main>
-              </MfaGuard>
-              <Toaster />
+              <BrandingProvider>
+                <MfaGuard>
+                  <MaintenanceGate>
+                    <GlobalAnnouncementRibbon />
+                    <Navbar />
+                    <main className="flex-1 w-full max-w-7xl mx-auto pt-6 sm:pt-8 pb-32 md:pb-12 px-4 sm:px-6 lg:px-8 min-w-0 relative z-0">
+                      {children}
+                    </main>
+                  </MaintenanceGate>
+                </MfaGuard>
+                <Toaster />
+              </BrandingProvider>
             </FirebaseClientProvider>
           </LanguageProvider>
         </ThemeProvider>

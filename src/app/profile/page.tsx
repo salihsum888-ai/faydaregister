@@ -7,6 +7,7 @@ import * as z from 'zod';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import {
   Form,
@@ -75,7 +76,8 @@ import {
   updatePassword,
   sendPasswordResetEmail,
 } from 'firebase/auth';
-import { updateDocumentNonBlocking } from '@/firebase/non-blocking-updates';
+import { setDocumentNonBlocking } from '@/firebase/non-blocking-updates';
+import { logAuditAction } from '@/lib/audit';
 import {
   UserProfile,
   Registration,
@@ -99,8 +101,13 @@ export default function ProfilePage() {
   const { t, locale, setLocale, formatNumber } = useTranslation();
   const { theme, setTheme } = useTheme();
 
+  const [mounted, setMounted] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    setMounted(true);
+  }, []);
 
   // 2FA QR Pairing Modal State
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
@@ -167,10 +174,15 @@ export default function ProfilePage() {
 
   const personalStats = useMemo(() => {
     const regs = myRegs || [];
-    const totalRegs = regs.length;
+    const regsCount = regs.length;
+    const reportIntakeTotal = (myReports || []).reduce(
+      (acc, r) => acc + (Number(r.total) || 0),
+      0
+    );
+    const totalRegs = regsCount > 0 ? regsCount : reportIntakeTotal;
     const processedRegs = regs.filter((r) => r.status === 'Processed').length;
     const approvalRate =
-      totalRegs > 0 ? Number(((processedRegs / totalRegs) * 100).toFixed(1)) : 0;
+      regsCount > 0 ? Number(((processedRegs / regsCount) * 100).toFixed(1)) : 0;
     const totalReports = (myReports || []).length;
     const passedExams = (myExams || []).filter((e) => e.passed).length;
     return {
@@ -207,26 +219,46 @@ export default function ProfilePage() {
       hasHydratedProfileRef.current = true;
       lastSyncedIdentityRef.current = identitySignature;
       form.reset({
-        fullName: profile.fullName || '',
-        region: profile.region || '',
-        cluster: profile.cluster || '',
+        fullName: profile.fullName || user?.displayName || user?.email?.split('@')[0] || '',
+        region: profile.region || 'Headquarters',
+        cluster: profile.cluster || 'Central',
         profilePhoto: profile.profilePhoto || '',
       });
     }
-  }, [profile, form]);
+  }, [profile, form, user]);
 
   const isTwoFactorEnabled = profile?.twoFactorEnabled !== false;
 
   const handleToggleDuty = () => {
-    if (!db || !user?.uid || !profile) return;
-    updateDocumentNonBlocking(doc(db, 'users', user.uid), {
-      isDutyActive: !profile.isDutyActive,
-      updatedAt: new Date().toISOString(),
+    if (!db || !user?.uid) return;
+    const nextDuty = !profile?.isDutyActive;
+    const actorName =
+      profile?.fullName || form.getValues('fullName') || user.email?.split('@')[0] || 'Official';
+    setDocumentNonBlocking(
+      doc(db, 'users', user.uid),
+      {
+        isDutyActive: nextDuty,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
+    logAuditAction(
+      db,
+      user,
+      actorName,
+      'PERSONNEL_MODIFIED',
+      user.uid,
+      `Profile Duty Status Change: Set to ${nextDuty ? 'ACTIVE' : 'OFF-DUTY'}.`
+    );
+    toast({
+      title: nextDuty ? t.dashboard.toastDutyActiveTitle : t.dashboard.toastDutyOfflineTitle,
+      description: t.dashboard.toastDutyDesc,
     });
   };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
 
     const reader = new FileReader();
@@ -255,6 +287,20 @@ export default function ProfilePage() {
           ctx.drawImage(img, 0, 0, width, height);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.84);
           form.setValue('profilePhoto', dataUrl, { shouldDirty: true });
+          if (db && user?.uid) {
+            setDocumentNonBlocking(
+              doc(db, 'users', user.uid),
+              {
+                profilePhoto: dataUrl,
+                updatedAt: new Date().toISOString(),
+              },
+              { merge: true }
+            );
+            toast({
+              title: t.profilePage.toastSavedTitle,
+              description: t.profilePage.toastSavedDesc,
+            });
+          }
         }
       };
       if (typeof reader.result === 'string') {
@@ -262,6 +308,24 @@ export default function ProfilePage() {
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleRemovePhoto = () => {
+    form.setValue('profilePhoto', '', { shouldDirty: true });
+    if (db && user?.uid) {
+      setDocumentNonBlocking(
+        doc(db, 'users', user.uid),
+        {
+          profilePhoto: '',
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      toast({
+        title: t.profilePage.toastSavedTitle,
+        description: t.profilePage.toastSavedDesc,
+      });
+    }
   };
 
   async function onSubmit(values: ProfileFormValues) {
@@ -283,10 +347,26 @@ export default function ProfilePage() {
     };
 
     try {
-      updateDocumentNonBlocking(doc(db, 'users', user.uid), {
-        ...cleanedValues,
-        updatedAt: new Date().toISOString(),
-      });
+      setDocumentNonBlocking(
+        doc(db, 'users', user.uid),
+        {
+          id: user.uid,
+          email: profile?.email || user.email || '',
+          role: profile?.role || 'reviewer',
+          ...cleanedValues,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+
+      logAuditAction(
+        db,
+        user,
+        cleanedValues.fullName,
+        'PERSONNEL_MODIFIED',
+        user.uid,
+        `Updated personal officer profile (${cleanedValues.region} / ${cleanedValues.cluster}).`
+      );
 
       lastSyncedIdentityRef.current = JSON.stringify([
         cleanedValues.fullName,
@@ -324,10 +404,14 @@ export default function ProfilePage() {
       return;
     }
 
-    updateDocumentNonBlocking(doc(db, 'users', user.uid), {
-      twoFactorEnabled: nextEnabled,
-      updatedAt: new Date().toISOString(),
-    });
+    setDocumentNonBlocking(
+      doc(db, 'users', user.uid),
+      {
+        twoFactorEnabled: nextEnabled,
+        updatedAt: new Date().toISOString(),
+      },
+      { merge: true }
+    );
 
     if (typeof window !== 'undefined') {
       sessionStorage.setItem('fayda_mfa_verified', 'true');
@@ -375,11 +459,15 @@ export default function ProfilePage() {
         return;
       }
 
-      updateDocumentNonBlocking(doc(db, 'users', user.uid), {
-        twoFactorSecret: pendingSecret,
-        twoFactorEnabled: true,
-        updatedAt: new Date().toISOString(),
-      });
+      setDocumentNonBlocking(
+        doc(db, 'users', user.uid),
+        {
+          twoFactorSecret: pendingSecret,
+          twoFactorEnabled: true,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
 
       if (typeof window !== 'undefined') {
         sessionStorage.setItem('fayda_mfa_verified', 'true');
@@ -461,16 +549,17 @@ export default function ProfilePage() {
   };
 
   const otpAuthUri = useMemo(() => {
-    if (!pendingSecret || !user?.email) return '';
+    const labelEmail = user?.email || profile?.email || 'official@fayda.et';
+    if (!pendingSecret) return '';
     return new OTPAuth.TOTP({
       issuer: 'FaydaPortal',
-      label: user.email,
+      label: labelEmail,
       algorithm: 'SHA1',
       digits: 6,
       period: 30,
       secret: pendingSecret,
     }).toString();
-  }, [pendingSecret, user?.email]);
+  }, [pendingSecret, user?.email, profile?.email]);
 
   if (isUserLoading || isProfileLoading) {
     return (
@@ -596,7 +685,9 @@ export default function ProfilePage() {
                     <Avatar className="h-20 w-20 sm:h-24 sm:w-24 border-4 border-background shadow-xl">
                       <AvatarImage src={form.watch('profilePhoto') || profile?.profilePhoto} />
                       <AvatarFallback className="text-xl font-black bg-primary/10 text-primary">
-                        {profile?.fullName?.substring(0, 2).toUpperCase()}
+                        {(form.watch('fullName') || profile?.fullName || user?.email || 'OF')
+                          .substring(0, 2)
+                          .toUpperCase()}
                       </AvatarFallback>
                     </Avatar>
                     <div className="absolute inset-0 flex items-center justify-center bg-black/40 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
@@ -604,7 +695,12 @@ export default function ProfilePage() {
                     </div>
                   </div>
                   <div className="text-center sm:text-left space-y-1.5">
-                    <h2 className="text-xl font-bold text-foreground">{profile?.fullName}</h2>
+                    <h2 className="text-xl font-bold text-foreground">
+                      {form.watch('fullName') ||
+                        profile?.fullName ||
+                        user?.email?.split('@')[0] ||
+                        'Official'}
+                    </h2>
                     <div className="flex flex-wrap justify-center sm:justify-start gap-2">
                       <span className="px-2.5 py-0.5 rounded-full bg-primary/10 text-primary text-[10px] font-black uppercase tracking-tight">
                         {profile?.role === 'admin' ? t.header.administrator : t.header.officer}
@@ -649,7 +745,7 @@ export default function ProfilePage() {
                       type="button"
                       variant="ghost"
                       size="sm"
-                      onClick={() => form.setValue('profilePhoto', '', { shouldDirty: true })}
+                      onClick={handleRemovePhoto}
                       className="h-9 rounded-xl text-xs font-bold text-rose-600"
                     >
                       <Trash2 className="mr-1 h-3.5 w-3.5" />
@@ -684,22 +780,22 @@ export default function ProfilePage() {
                   )}
                 />
 
-                <FormItem>
-                  <FormLabel className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
+                <div className="space-y-2">
+                  <Label className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
                     {t.profilePage.emailLabel}
-                  </FormLabel>
+                  </Label>
                   <div className="relative group opacity-50">
                     <Mail className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/30" />
                     <Input
-                      value={profile?.email || ''}
+                      value={profile?.email || user?.email || ''}
                       disabled
                       className="pl-10 h-12 bg-muted border-border rounded-xl cursor-not-allowed"
                     />
                   </div>
-                  <FormDescription className="text-[10px] font-medium">
+                  <p className="text-[10px] font-medium text-muted-foreground">
                     {t.profilePage.emailHelper}
-                  </FormDescription>
-                </FormItem>
+                  </p>
+                </div>
 
                 <FormField
                   control={form.control}
@@ -974,7 +1070,7 @@ export default function ProfilePage() {
                     onClick={() => setTheme(modeItem.id)}
                     className={cn(
                       'h-10 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer',
-                      theme === modeItem.id
+                      mounted && theme === modeItem.id
                         ? 'bg-primary text-primary-foreground border-primary shadow-sm'
                         : 'bg-background text-muted-foreground border-border hover:text-foreground'
                     )}

@@ -372,16 +372,16 @@ export function RegistrationFormModal({
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent className="w-[calc(100%-2rem)] sm:max-w-[560px] p-0 overflow-hidden rounded-2xl border border-white/60 dark:border-white/10 shadow-2xl glass-card-surface max-h-[95vh] overflow-y-auto">
-        <DialogHeader className="p-6 border-b border-white/60 dark:border-white/10 bg-white/40 dark:bg-white/[0.03]">
-          <DialogTitle className="text-xl font-bold text-foreground flex items-center gap-2.5">
-            {mode === 'add' ? <Plus className="h-6 w-6 text-primary" /> : <Edit2 className="h-6 w-6 text-primary" />}
+      <DialogContent className="w-[calc(100%-1.5rem)] sm:max-w-[560px] p-0 overflow-hidden rounded-2xl border border-white/60 dark:border-white/10 shadow-2xl glass-card-surface max-h-[92dvh] overflow-y-auto">
+        <DialogHeader className="p-4 sm:p-6 border-b border-white/60 dark:border-white/10 bg-white/40 dark:bg-white/[0.03]">
+          <DialogTitle className="text-lg sm:text-xl font-bold text-foreground flex items-center gap-2.5 pr-6">
+            {mode === 'add' ? <Plus className="h-5 w-5 sm:h-6 sm:w-6 text-primary shrink-0" /> : <Edit2 className="h-5 w-5 sm:h-6 sm:w-6 text-primary shrink-0" />}
             {mode === 'add' ? t.registrationModal.newModalTitle : t.registrationModal.editModalTitle}
           </DialogTitle>
         </DialogHeader>
         
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="p-6 space-y-5">
+          <form onSubmit={form.handleSubmit(onSubmit)} className="p-4 sm:p-6 space-y-4 sm:space-y-5">
             {/* Institution Registration Toggle + Institution Name Input with Suggestions */}
             <div className="rounded-2xl glass-subpanel p-4 space-y-4 border border-white/70 dark:border-white/10 transition-all duration-300">
               <FormField
@@ -502,7 +502,7 @@ export function RegistrationFormModal({
                 name="id"
                 render={({ field }) => (
                   <FormItem>
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
                       <FormLabel className="text-[10px] font-bold uppercase text-muted-foreground tracking-wider">
                         {t.registrationModal.ridLabel.replace('{count}', String(watchedId.length))}
                       </FormLabel>

@@ -87,14 +87,14 @@ export function AddRegistrationModal() {
           {t.registrationModal.addRegistrationBtn}
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-[480px] p-0 overflow-hidden rounded-xl">
-        <DialogHeader className="p-5 border-b bg-slate-50/50">
+      <DialogContent className="sm:max-w-[480px] p-0 overflow-hidden max-h-[90dvh] overflow-y-auto rounded-xl">
+        <DialogHeader className="p-4 sm:p-5 border-b bg-slate-50/50">
           <DialogTitle className="text-lg font-bold text-slate-800">{t.registrationModal.newModalTitle}</DialogTitle>
         </DialogHeader>
         
         <Form {...form}>
-          <form onSubmit={form.handleSubmit(onSubmit)} className="p-5 space-y-3">
-            <div className="grid grid-cols-2 gap-3">
+          <form onSubmit={form.handleSubmit(onSubmit)} className="p-4 sm:p-5 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <FormField
                 control={form.control}
                 name="applicantName"
@@ -125,7 +125,7 @@ export function AddRegistrationModal() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <FormField
                 control={form.control}
                 name="submissionDate"
@@ -154,7 +154,7 @@ export function AddRegistrationModal() {
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <FormField
                 control={form.control}
                 name="status"
@@ -226,11 +226,11 @@ export function AddRegistrationModal() {
               )}
             />
 
-            <div className="flex justify-end gap-3 pt-3">
-              <Button type="button" variant="outline" onClick={() => setOpen(false)} className="h-9 px-6 text-sm">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-3">
+              <Button type="button" variant="outline" onClick={() => setOpen(false)} className="w-full sm:w-auto h-9 px-6 text-sm">
                 {t.registrationModal.discardBtn}
               </Button>
-              <Button type="submit" className="bg-[#0f172a] hover:bg-[#1e293b] h-9 px-6 text-sm">
+              <Button type="submit" className="w-full sm:w-auto bg-[#0f172a] hover:bg-[#1e293b] h-9 px-6 text-sm">
                 {t.common.save}
               </Button>
             </div>

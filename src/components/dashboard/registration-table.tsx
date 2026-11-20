@@ -43,10 +43,10 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { useFirestore, useUser, useDoc, useMemoFirebase } from '@/firebase';
 import { deleteDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { useRouter } from 'next/navigation';
-import { doc, writeBatch } from 'firebase/firestore';
+import { doc } from 'firebase/firestore';
 import { useToast } from '@/hooks/use-toast';
 import { logAuditAction } from '@/lib/audit';
-import { cn } from '@/lib/utils';
+import { cn, commitBatchOperations } from '@/lib/utils';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -127,14 +127,13 @@ export function RegistrationTable({ registrations, isDashboardView = false }: Re
   };
 
   const handleBulkStatusUpdate = async (newStatus: RegistrationStatus) => {
-    if (!db || selectedIds.size === 0 || !user || !profile) return;
+    if (!db || selectedIds.size === 0 || !user) return;
     
     setIsBulkProcessing(true);
-    const batch = writeBatch(db);
     const count = selectedIds.size;
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
     const updatedAt = new Date().toISOString();
-
-    selectedIds.forEach(id => {
+    const ops = Array.from(selectedIds).map((id) => (batch: import('firebase/firestore').WriteBatch) => {
       batch.update(doc(db, 'registrations', id), {
         status: newStatus,
         updatedAt
@@ -142,12 +141,12 @@ export function RegistrationTable({ registrations, isDashboardView = false }: Re
     });
 
     try {
-      await batch.commit();
+      await commitBatchOperations(db, ops);
       
       logAuditAction(
         db,
         user,
-        profile.fullName,
+        actorName,
         'STATUS_UPDATE',
         'bulk_operation',
         `Bulk Triage: Updated ${count} records to ${newStatus}.`
@@ -173,23 +172,22 @@ export function RegistrationTable({ registrations, isDashboardView = false }: Re
   };
 
   const handleBulkDelete = async () => {
-    if (!db || selectedIds.size === 0 || !user || !profile) return;
+    if (!db || selectedIds.size === 0 || !user) return;
     
     setIsBulkProcessing(true);
-    const batch = writeBatch(db);
     const count = selectedIds.size;
-
-    selectedIds.forEach(id => {
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Official';
+    const ops = Array.from(selectedIds).map((id) => (batch: import('firebase/firestore').WriteBatch) => {
       batch.delete(doc(db, 'registrations', id));
     });
 
     try {
-      await batch.commit();
+      await commitBatchOperations(db, ops);
       
       logAuditAction(
         db,
         user,
-        profile.fullName,
+        actorName,
         'RECORD_DELETED',
         'bulk_operation',
         `Bulk Purge: Permanently removed ${count} records from registry.`
@@ -316,7 +314,7 @@ export function RegistrationTable({ registrations, isDashboardView = false }: Re
                             onClick={() => handleCopyRid(reg.id)}
                             className="inline-flex items-center gap-1.5 w-fit text-[10px] font-mono font-semibold text-slate-500 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer group/rid"
                           >
-                            <span>{reg.id.substring(0, 15)}...</span>
+                            <span>{(reg.id || '').substring(0, 15)}...</span>
                             {copiedId === reg.id ? (
                               <Check className="h-3 w-3 text-emerald-500 shrink-0" />
                             ) : (
@@ -338,7 +336,7 @@ export function RegistrationTable({ registrations, isDashboardView = false }: Re
                   <StatusBadge status={reg.status} className="scale-75 origin-left" />
                 </TableCell>
                 <TableCell className="py-4 text-muted-foreground text-[10px] font-black uppercase tracking-widest hidden sm:table-cell">
-                  {reg.location.split(',')[0]}
+                  {(reg.location || '—').split(',')[0]}
                 </TableCell>
                 <TableCell className="text-right py-4 pr-6">
                   <div className="inline-flex items-center justify-end gap-1">
@@ -390,16 +388,16 @@ export function RegistrationTable({ registrations, isDashboardView = false }: Re
       />
 
       <AlertDialog open={isConfirmDeleteDialogOpen} onOpenChange={setIsConfirmDeleteDialogOpen}>
-        <AlertDialogContent className="rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0 overflow-hidden mx-4">
-          <div className="p-10 text-center space-y-6">
-            <div className="mx-auto bg-destructive/10 p-5 rounded-2xl w-fit">
-              {isBulkProcessing ? <Loader2 className="h-10 w-10 text-destructive animate-spin" /> : <ShieldAlert className="h-10 w-10 text-destructive" />}
+        <AlertDialogContent className="rounded-3xl sm:rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0">
+          <div className="p-5 sm:p-8 text-center space-y-4 sm:space-y-6">
+            <div className="mx-auto bg-destructive/10 p-4 sm:p-5 rounded-2xl w-fit">
+              {isBulkProcessing ? <Loader2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive animate-spin" /> : <ShieldAlert className="h-8 w-8 sm:h-10 sm:w-10 text-destructive" />}
             </div>
             <div className="space-y-2">
-              <AlertDialogTitle className="text-2xl font-black text-foreground tracking-tighter uppercase leading-none">
+              <AlertDialogTitle className="text-xl sm:text-2xl font-black text-foreground tracking-tighter uppercase leading-tight">
                 {isBulkProcessing ? t.registrationTable.purgingTitle : t.registrationTable.bulkPurgeTitle}
               </AlertDialogTitle>
-              <AlertDialogDescription className="text-sm text-muted-foreground leading-relaxed font-medium">
+              <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground leading-relaxed font-medium break-words">
                 {isBulkProcessing 
                   ? t.registrationTable.purgingDesc
                   : t.registrationTable.bulkPurgeDesc.replace('{count}', formatNumber(selectedIds.size))
@@ -407,16 +405,16 @@ export function RegistrationTable({ registrations, isDashboardView = false }: Re
               </AlertDialogDescription>
             </div>
           </div>
-          <AlertDialogFooter className="bg-muted/30 p-6 flex-col sm:flex-row gap-3">
+          <AlertDialogFooter className="bg-muted/30 p-4 sm:p-6 flex-col sm:flex-col gap-2.5">
             <AlertDialogAction 
               onClick={(e) => { e.preventDefault(); handleBulkDelete(); }} 
               disabled={isBulkProcessing}
-              className="w-full h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl shadow-destructive/10 active:scale-[0.98] transition-all"
+              className="w-full h-12 sm:h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest text-xs rounded-2xl shadow-xl shadow-destructive/10 active:scale-[0.98] transition-all"
             >
               {isBulkProcessing ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : t.registrationTable.confirmDestructionBtn}
             </AlertDialogAction>
             {!isBulkProcessing && (
-              <AlertDialogCancel className="w-full h-12 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
+              <AlertDialogCancel className="w-full h-11 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card">
                 {t.registrationTable.abortProtocolBtn}
               </AlertDialogCancel>
             )}

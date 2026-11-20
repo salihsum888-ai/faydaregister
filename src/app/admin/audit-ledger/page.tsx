@@ -2,7 +2,7 @@
 
 import { useMemo, useState, useEffect } from 'react';
 import { useFirestore, useCollection, useMemoFirebase, useUser, useDoc } from '@/firebase';
-import { collection, query, orderBy, limit, doc, writeBatch } from 'firebase/firestore';
+import { collection, query, orderBy, limit, doc } from 'firebase/firestore';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { 
   Table, 
@@ -45,7 +45,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { TablePagination } from '@/components/ui/table-pagination';
-import { cn } from '@/lib/utils';
+import { cn, safeFormatDate, commitBatchOperations } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { logAuditAction } from '@/lib/audit';
 import { errorEmitter } from '@/firebase/error-emitter';
@@ -139,51 +139,53 @@ export default function AuditLedgerPage() {
     return purgeConfirmationText.trim().toUpperCase() === 'DELETE';
   }, [purgeConfirmationText]);
 
-  const handleBulkPurge = () => {
-    if (!db || selectedIds.size === 0 || !user || !profile || !isVerified) return;
+  const handleBulkPurge = async () => {
+    if (!db || selectedIds.size === 0 || !user || !isVerified) return;
     
     setIsPurging(true);
-    const batch = writeBatch(db);
     const count = selectedIds.size;
-    
-    selectedIds.forEach(id => {
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Admin';
+    const ops = Array.from(selectedIds).map((id) => (batch: import('firebase/firestore').WriteBatch) => {
       batch.delete(doc(db, 'audit_logs', id));
     });
 
-    batch.commit()
-      .catch(async (error) => {
-        errorEmitter.emit('permission-error', new FirestorePermissionError({
-          path: 'audit_logs',
-          operation: 'delete',
-        }));
+    try {
+      await commitBatchOperations(db, ops);
+
+      logAuditAction(
+        db,
+        user,
+        actorName,
+        'RECORD_DELETED',
+        'audit_ledger',
+        `Administrative Purge: Permanently deleted ${count} forensic records from the ledger.`
+      );
+
+      toast({
+        title: t.adminAuditLedger.toastPurgedTitle,
+        description: t.adminAuditLedger.toastPurgedDesc.replace('{count}', String(count)),
       });
       
-    logAuditAction(
-      db,
-      user,
-      profile.fullName,
-      'RECORD_DELETED',
-      'audit_ledger',
-      `Administrative Purge: Permanently deleted ${count} forensic records from the ledger.`
-    );
-
-    toast({
-      title: t.adminAuditLedger.toastPurgedTitle,
-      description: t.adminAuditLedger.toastPurgedDesc.replace('{count}', String(count)),
-    });
-    
-    setSelectedIds(new Set());
-    setPurgeConfirmationText('');
-    setIsPurgeDialogOpen(false);
-    setTimeout(() => setIsPurging(false), 800);
+      setSelectedIds(new Set());
+      setPurgeConfirmationText('');
+      setIsPurgeDialogOpen(false);
+    } catch {
+      errorEmitter.emit('permission-error', new FirestorePermissionError({
+        path: 'audit_logs',
+        operation: 'delete',
+      }));
+    } finally {
+      setIsPurging(false);
+    }
   };
 
   const handleExportExcel = () => {
-    if (filteredLogs.length === 0 || !user || !profile) return;
+    if (filteredLogs.length === 0 || !user || !db) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Admin';
     
     const exportData = filteredLogs.map(log => ({
-      'Timestamp': log.timestamp?.toDate ? format(log.timestamp.toDate(), 'yyyy-MM-dd HH:mm:ss') : 'N/A',
+      'Timestamp': safeFormatDate(log.timestamp, 'yyyy-MM-dd HH:mm:ss', 'N/A'),
       'Officer': log.officerName,
       'Officer ID': log.officerId,
       'Protocol Action': log.action,
@@ -196,28 +198,32 @@ export default function AuditLedgerPage() {
     XLSX.utils.book_append_sheet(wb, ws, "Forensic_Ledger");
     XLSX.writeFile(wb, `Bureau_Audit_Ledger_${format(new Date(), 'yyyyMMdd_HHmm')}.xlsx`);
 
-    logAuditAction(db, user, profile.fullName, 'PERFORMANCE_REVIEW', 'audit_ledger', `Administrative Export: Generated XLS forensic archive for ${filteredLogs.length} records.`);
+    logAuditAction(db, user, actorName, 'PERFORMANCE_REVIEW', 'audit_ledger', `Administrative Export: Generated XLS forensic archive for ${filteredLogs.length} records.`);
     
     toast({ title: t.adminAuditLedger.toastExcelTitle, description: t.adminAuditLedger.toastExcelDesc });
     setTimeout(() => setIsExporting(false), 800);
   };
 
   const handleExportPDF = () => {
-    if (filteredLogs.length === 0 || !user || !profile) return;
+    if (filteredLogs.length === 0 || !user || !db) return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Admin';
 
     const doc = new jsPDF('l', 'mm', 'a4');
     doc.text(t.adminAuditLedger.pdfHeaderTitle, 14, 15);
     doc.setFontSize(10);
-    doc.text(`Generated by: ${profile.fullName} | Total Signatures: ${filteredLogs.length} | Date: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 22);
+    doc.text(`Generated by: ${actorName} | Total Signatures: ${filteredLogs.length} | Date: ${format(new Date(), 'yyyy-MM-dd HH:mm')}`, 14, 22);
 
-    const rows = filteredLogs.map(log => [
-      log.timestamp?.toDate ? format(log.timestamp.toDate(), 'MMM dd, HH:mm') : '-',
-      log.officerName,
-      log.action.replace(/_/g, ' '),
-      log.targetId?.substring(0, 10) + '...',
-      log.details.length > 80 ? log.details.substring(0, 80) + '...' : log.details
-    ]);
+    const rows = filteredLogs.map(log => {
+      const detailsStr = log.details || '';
+      return [
+        safeFormatDate(log.timestamp, 'MMM dd, HH:mm', '-'),
+        log.officerName || '',
+        (log.action || '').replace(/_/g, ' '),
+        (log.targetId || '').substring(0, 10) + '...',
+        detailsStr.length > 80 ? detailsStr.substring(0, 80) + '...' : detailsStr
+      ];
+    });
 
     autoTable(doc, {
       startY: 30,
@@ -229,7 +235,7 @@ export default function AuditLedgerPage() {
 
     doc.save(`Bureau_Audit_Archive_${format(new Date(), 'yyyyMMdd')}.pdf`);
     
-    logAuditAction(db, user, profile.fullName, 'PERFORMANCE_REVIEW', 'audit_ledger', `Administrative Export: Generated PDF forensic archive for ${filteredLogs.length} records.`);
+    logAuditAction(db, user, actorName, 'PERFORMANCE_REVIEW', 'audit_ledger', `Administrative Export: Generated PDF forensic archive for ${filteredLogs.length} records.`);
     
     toast({ title: t.adminAuditLedger.toastPdfTitle, description: t.adminAuditLedger.toastPdfDesc });
     setTimeout(() => setIsExporting(false), 800);
@@ -416,17 +422,17 @@ export default function AuditLedgerPage() {
           setIsPurgeDialogOpen(false);
         }
       }}>
-        <AlertDialogContent className="rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0 overflow-hidden mx-4">
-          <div className="p-10 text-center space-y-6">
-            <div className="mx-auto bg-destructive/10 p-5 rounded-2xl w-fit">
-              {isPurging ? <Loader2 className="h-10 w-10 text-destructive animate-spin" /> : <ShieldAlert className="h-10 w-10 text-destructive" />}
+        <AlertDialogContent className="rounded-3xl sm:rounded-[32px] border-none shadow-2xl bg-popover max-w-md p-0">
+          <div className="p-5 sm:p-8 text-center space-y-4 sm:space-y-6">
+            <div className="mx-auto bg-destructive/10 p-4 sm:p-5 rounded-2xl w-fit">
+              {isPurging ? <Loader2 className="h-8 w-8 sm:h-10 sm:w-10 text-destructive animate-spin" /> : <ShieldAlert className="h-8 w-8 sm:h-10 sm:w-10 text-destructive" />}
             </div>
             <div className="space-y-4">
               <div className="space-y-2">
-                <AlertDialogTitle className="text-2xl font-black text-foreground tracking-tighter uppercase leading-none">
+                <AlertDialogTitle className="text-xl sm:text-2xl font-black text-foreground tracking-tighter uppercase leading-tight">
                   {isPurging ? t.adminAuditLedger.purgeTitlePurging : t.adminAuditLedger.purgeTitle}
                 </AlertDialogTitle>
-                <AlertDialogDescription className="text-sm text-muted-foreground leading-relaxed font-medium">
+                <AlertDialogDescription className="text-xs sm:text-sm text-muted-foreground leading-relaxed font-medium break-words">
                   {isPurging 
                     ? t.adminAuditLedger.purgeDescPurging
                     : t.adminAuditLedger.purgeDesc.replace('{count}', String(selectedIds.size))
@@ -435,7 +441,7 @@ export default function AuditLedgerPage() {
               </div>
 
               {!isPurging && (
-                <div className="space-y-3 pt-2 text-left">
+                <div className="space-y-2.5 pt-1 text-left">
                   <Label className="text-[10px] font-black uppercase text-muted-foreground tracking-widest ml-1">
                     {t.adminAuditLedger.typeDeleteLabelPrefix} <span className="text-destructive font-black">DELETE</span> {t.adminAuditLedger.typeDeleteLabelSuffix}
                   </Label>
@@ -443,18 +449,18 @@ export default function AuditLedgerPage() {
                     value={purgeConfirmationText}
                     onChange={(e) => setPurgeConfirmationText(e.target.value)}
                     placeholder={t.adminAuditLedger.confirmInputPlaceholder}
-                    className="h-12 bg-background border-border focus:border-destructive/50 rounded-xl text-center font-black tracking-widest uppercase placeholder:font-bold placeholder:tracking-normal placeholder:text-muted-foreground/20"
+                    className="h-11 sm:h-12 bg-background border-border focus:border-destructive/50 rounded-xl text-center font-black tracking-widest uppercase placeholder:font-bold placeholder:tracking-normal placeholder:text-muted-foreground/20"
                     autoFocus
                   />
                 </div>
               )}
             </div>
           </div>
-          <div className="bg-muted/30 p-6 flex flex-col gap-3">
+          <div className="bg-muted/30 p-4 sm:p-6 flex flex-col gap-2.5">
             <Button 
               onClick={handleBulkPurge} 
               disabled={isPurging || !isVerified}
-              className="w-full h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl shadow-destructive/10 disabled:opacity-30 disabled:grayscale transition-all active:scale-[0.98]"
+              className="w-full h-12 sm:h-14 bg-destructive hover:bg-destructive/90 text-white font-black uppercase tracking-widest text-xs rounded-2xl shadow-xl shadow-destructive/10 disabled:opacity-30 disabled:grayscale transition-all active:scale-[0.98]"
             >
               {isPurging ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : t.adminAuditLedger.confirmDestroyBtn}
             </Button>
@@ -462,7 +468,7 @@ export default function AuditLedgerPage() {
               <Button 
                 variant="ghost"
                 onClick={() => { setPurgeConfirmationText(''); setIsPurgeDialogOpen(false); }}
-                className="w-full h-12 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card text-muted-foreground"
+                className="w-full h-11 rounded-2xl font-bold uppercase text-[10px] tracking-widest border-none bg-transparent hover:bg-card text-muted-foreground"
               >
                 {t.adminAuditLedger.abortBtn}
               </Button>
@@ -473,39 +479,39 @@ export default function AuditLedgerPage() {
 
       {/* Forensic Detail Dialog */}
       <Dialog open={!!selectedLog} onOpenChange={(open) => !open && setSelectedLog(null)}>
-        <DialogContent className="sm:max-w-[600px] p-0 overflow-hidden rounded-[32px] border-none shadow-2xl bg-popover max-h-[90vh] overflow-y-auto">
-          <DialogHeader className="p-6 sm:p-8 border-b border-border bg-muted/30">
-            <div className="flex items-center justify-between w-full">
-              <div className="flex items-center gap-3">
-                <div className="p-2 bg-primary/10 rounded-xl">
+        <DialogContent className="sm:max-w-[600px] p-0 rounded-3xl sm:rounded-[32px] border-none shadow-2xl bg-popover">
+          <DialogHeader className="p-4 sm:p-8 border-b border-border bg-muted/30 text-left">
+            <div className="flex flex-wrap items-center justify-between gap-2 w-full pr-8">
+              <div className="flex items-center gap-3 min-w-0">
+                <div className="p-2 bg-primary/10 rounded-xl shrink-0">
                    <ShieldCheck className="h-5 w-5 text-primary" />
                 </div>
-                <div>
-                   <DialogTitle className="text-lg font-black text-foreground uppercase tracking-tight">{t.adminAuditLedger.detailModalTitle}</DialogTitle>
-                   <DialogDescription className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">{t.adminAuditLedger.detailModalSubtitle}</DialogDescription>
+                <div className="min-w-0">
+                   <DialogTitle className="text-base sm:text-lg font-black text-foreground uppercase tracking-tight truncate">{t.adminAuditLedger.detailModalTitle}</DialogTitle>
+                   <DialogDescription className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest truncate">{t.adminAuditLedger.detailModalSubtitle}</DialogDescription>
                 </div>
               </div>
               {selectedLog && (
-                <span className="text-[9px] font-black uppercase px-2 py-1 bg-primary text-primary-foreground rounded-lg tracking-widest hidden sm:inline">
+                <span className="text-[9px] font-black uppercase px-2 py-1 bg-primary text-primary-foreground rounded-lg tracking-widest shrink-0">
                   {selectedLog.action.replace(/_/g, ' ')}
                 </span>
               )}
             </div>
           </DialogHeader>
 
-          <div className="p-6 sm:p-8 space-y-8 bg-card">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-8">
-              <div className="space-y-1.5">
+          <div className="p-4 sm:p-8 space-y-5 sm:space-y-8 bg-card">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-8">
+              <div className="space-y-1.5 min-w-0">
                 <p className="text-[9px] font-black text-muted-foreground uppercase tracking-widest flex items-center gap-2">
-                  <User className="h-3 w-3" /> {t.adminAuditLedger.officialIdentityLabel}
+                  <User className="h-3 w-3 shrink-0" /> {t.adminAuditLedger.officialIdentityLabel}
                 </p>
-                <p className="text-sm font-black text-foreground">{selectedLog?.officerName}</p>
-                <p className="text-[9px] font-mono text-muted-foreground font-bold">UID: {selectedLog?.officerId}</p>
+                <p className="text-sm font-black text-foreground break-words">{selectedLog?.officerName}</p>
+                <p className="text-[9px] font-mono text-muted-foreground font-bold break-all">UID: {selectedLog?.officerId}</p>
               </div>
 
-              <div className="space-y-1.5">
+              <div className="space-y-1.5 min-w-0">
                 <p className="text-[9px] font-black text-muted-foreground uppercase tracking-widest flex items-center gap-2">
-                  <Clock className="h-3 w-3" /> {t.adminAuditLedger.preciseTimestampLabel}
+                  <Clock className="h-3 w-3 shrink-0" /> {t.adminAuditLedger.preciseTimestampLabel}
                 </p>
                 <p className="text-sm font-black text-foreground">
                   {selectedLog?.timestamp?.toDate ? formatDate(selectedLog.timestamp.toDate(), { month: 'long', day: 'numeric', year: 'numeric' }) : '...'}
@@ -516,23 +522,23 @@ export default function AuditLedgerPage() {
               </div>
             </div>
 
-            <div className="space-y-6">
+            <div className="space-y-4 sm:space-y-6">
                <div className="p-4 bg-muted/30 rounded-2xl border border-border space-y-3 relative overflow-hidden">
-                  <div className="absolute top-0 right-0 p-4 opacity-5">
+                  <div className="absolute top-0 right-0 p-4 opacity-5 pointer-events-none">
                     <History className="h-16 w-16" />
                   </div>
                   <p className="text-[9px] font-black text-muted-foreground uppercase tracking-widest flex items-center gap-2">
-                    <Activity className="h-3 w-3" /> {t.adminAuditLedger.operationalPayloadLabel}
+                    <Activity className="h-3 w-3 shrink-0" /> {t.adminAuditLedger.operationalPayloadLabel}
                   </p>
-                  <p className="text-sm font-medium text-foreground leading-relaxed italic relative z-10">
+                  <p className="text-xs sm:text-sm font-medium text-foreground leading-relaxed italic relative z-10 break-words">
                     "{selectedLog?.details}"
                   </p>
                </div>
 
-               <div className="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-primary/[0.03] border border-primary/10 rounded-2xl gap-4">
-                  <div className="space-y-0.5">
+               <div className="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-primary/[0.03] border border-primary/10 rounded-2xl gap-3 sm:gap-4">
+                  <div className="space-y-0.5 min-w-0">
                     <p className="text-[9px] font-black text-muted-foreground uppercase tracking-widest flex items-center gap-2">
-                      <FileDigit className="h-3 w-3" /> {t.adminAuditLedger.targetRefLabel}
+                      <FileDigit className="h-3 w-3 shrink-0" /> {t.adminAuditLedger.targetRefLabel}
                     </p>
                     <p className="text-[11px] font-mono font-bold text-primary break-all">{selectedLog?.targetId}</p>
                   </div>

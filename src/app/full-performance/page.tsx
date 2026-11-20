@@ -42,7 +42,7 @@ import {
   Target,
   Calendar,
 } from 'lucide-react';
-import { Registration, DailyReport, UserProfile, SystemSettings } from '@/lib/types';
+import { Registration, DailyReport, MonthlySummary, UserProfile, SystemSettings } from '@/lib/types';
 import {
   format,
   subDays,
@@ -57,6 +57,8 @@ import {
 import {
   AreaChart,
   Area,
+  BarChart,
+  Bar,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -75,7 +77,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { cn } from '@/lib/utils';
+import { cn, safeParseDate } from '@/lib/utils';
 import { useToast } from '@/hooks/use-toast';
 import { logAuditAction } from '@/lib/audit';
 import * as XLSX from 'xlsx';
@@ -92,11 +94,31 @@ const COLORS = {
   safaricom: '#f97316',
 };
 
+const MONTHS = [
+  'January',
+  'February',
+  'March',
+  'April',
+  'May',
+  'June',
+  'July',
+  'August',
+  'September',
+  'October',
+  'November',
+  'December',
+];
+
+const isSafaricomPhone = (phone?: string): boolean => {
+  const digits = (phone || '').replace(/\D/g, '');
+  return /^(?:251)?0?7\d+/.test(digits);
+};
+
 type TimeHorizon = '7d' | 'current' | 'last_month' | 'history' | 'custom';
 
-const getThresholdColor = (value: number) => {
-  if (value >= 85) return '#10b981';
-  if (value >= 80) return '#f59e0b';
+const getThresholdColor = (value: number, slaTarget = 85) => {
+  if (value >= slaTarget) return '#10b981';
+  if (value >= Math.max(0, slaTarget - 5)) return '#f59e0b';
   return '#ef4444';
 };
 
@@ -255,7 +277,8 @@ export default function FullPerformancePage() {
   const [regionFilter, setRegionFilter] = useState<string>('ALL');
   const [officerFilter, setOfficerFilter] = useState<string>('ALL');
   const [breakdownMode, setBreakdownMode] = useState<'region' | 'officer'>('region');
-  const [velocityView, setVelocityView] = useState<'combined' | 'network'>('network');
+  const [velocityView, setVelocityView] = useState<'network' | 'bars' | 'combined'>('network');
+  const [trendGranularity, setTrendGranularity] = useState<'auto' | 'daily' | 'monthly'>('auto');
   const [isExporting, setIsExporting] = useState(false);
 
   useEffect(() => {
@@ -266,7 +289,7 @@ export default function FullPerformancePage() {
     if (!db || !user?.uid) return null;
     return doc(db, 'users', user.uid);
   }, [db, user?.uid]);
-  const { data: profile } = useDoc<UserProfile>(userProfileRef);
+  const { data: profile, isLoading: isProfileLoading } = useDoc<UserProfile>(userProfileRef);
 
   const brandingRef = useMemoFirebase(() => {
     if (!db) return null;
@@ -278,27 +301,39 @@ export default function FullPerformancePage() {
   const isAdmin = profile?.role === 'admin';
 
   const regsQuery = useMemoFirebase(() => {
-    if (!db || !user) return null;
+    if (!db || !user || isProfileLoading) return null;
     if (isAdmin) return query(collection(db, 'registrations'), limit(10000));
     return query(
       collection(db, 'registrations'),
       where('assignedReviewerId', '==', user.uid),
       limit(10000)
     );
-  }, [db, user, isAdmin]);
+  }, [db, user, isAdmin, isProfileLoading]);
 
   const reportsQuery = useMemoFirebase(() => {
-    if (!db || !user) return null;
+    if (!db || !user || isProfileLoading) return null;
     if (isAdmin) return query(collection(db, 'daily_reports'), limit(10000));
     return query(
       collection(db, 'daily_reports'),
       where('officerId', '==', user.uid),
       limit(10000)
     );
-  }, [db, user, isAdmin]);
+  }, [db, user, isAdmin, isProfileLoading]);
+
+  const summariesQuery = useMemoFirebase(() => {
+    if (!db || !user || isProfileLoading) return null;
+    if (isAdmin) return query(collection(db, 'monthly_summaries'), limit(5000));
+    return query(
+      collection(db, 'monthly_summaries'),
+      where('officerId', '==', user.uid),
+      limit(5000)
+    );
+  }, [db, user, isAdmin, isProfileLoading]);
 
   const { data: registrations, isLoading: isRegsLoading } = useCollection<Registration>(regsQuery);
   const { data: reports, isLoading: isReportsLoading } = useCollection<DailyReport>(reportsQuery);
+  const { data: summaries, isLoading: isSummariesLoading } =
+    useCollection<MonthlySummary>(summariesQuery);
 
   // Extract unique Institution Names across registrations and daily reports
   const institutionNames = useMemo(() => {
@@ -367,10 +402,21 @@ export default function FullPerformancePage() {
     if (!reports) return [];
     if (institutionFilter === 'ALL') return reports;
     if (institutionFilter === 'INSTITUTIONS_ONLY') {
-      return reports.filter((d) => Boolean(getReportInstitutionName(d)));
+      return reports.filter(
+        (d) =>
+          Boolean(getReportInstitutionName(d)) ||
+          Boolean(d.isSchoolRegistration || d.isInstitutionRegistration) ||
+          Number(d.studentCount || 0) > 0
+      );
     }
     if (institutionFilter === 'INDIVIDUALS_ONLY') {
-      return reports.filter((d) => !getReportInstitutionName(d));
+      return reports.filter((d) => {
+        const hasInst =
+          Boolean(getReportInstitutionName(d)) ||
+          Boolean(d.isSchoolRegistration || d.isInstitutionRegistration);
+        if (!hasInst) return true;
+        return Number(d.nonStudentCount || 0) > 0;
+      });
     }
     return reports.filter(
       (d) => getReportInstitutionName(d).toLowerCase() === institutionFilter.trim().toLowerCase()
@@ -383,7 +429,8 @@ export default function FullPerformancePage() {
     const monthGroups: Record<string, { total: number; processed: number }> = {};
 
     scopedRegistrationsByInst.forEach((r) => {
-      const date = new Date(r.submissionDate);
+      const date = safeParseDate(r.submissionDate);
+      if (!date) return;
       const key = format(date, 'MMMM yyyy');
 
       if (!monthGroups[key]) {
@@ -395,6 +442,29 @@ export default function FullPerformancePage() {
         monthGroups[key].processed += 1;
       }
     });
+
+    if (
+      Object.keys(monthGroups).length === 0 &&
+      institutionFilter === 'ALL' &&
+      regionFilter === 'ALL' &&
+      summaries?.length
+    ) {
+      summaries.forEach((s) => {
+        const key = `${s.month || ''} ${s.year || ''}`.trim();
+        if (!key) return;
+        const tot =
+          Number(s.processed || 0) +
+          Number(s.processing || 0) +
+          Number(s.pendingReview || 0) +
+          Number(s.rejected || 0) +
+          Number(s.failed || 0);
+        if (tot > 0) {
+          if (!monthGroups[key]) monthGroups[key] = { total: 0, processed: 0 };
+          monthGroups[key].total += tot;
+          monthGroups[key].processed += Number(s.processed || 0);
+        }
+      });
+    }
 
     let bestRate = -1;
     let bestPeriod = 'No Data';
@@ -413,7 +483,7 @@ export default function FullPerformancePage() {
       rate: bestRate > -1 ? Number(bestRate.toFixed(2)) : 0,
       period: bestPeriod,
     };
-  }, [scopedRegistrationsByInst, mounted]);
+  }, [scopedRegistrationsByInst, summaries, institutionFilter, regionFilter, mounted]);
 
   // Date interval helper for TimeHorizon
   const horizonIntervals = useMemo(() => {
@@ -442,8 +512,8 @@ export default function FullPerformancePage() {
       };
     }
     if (analysisScope === 'custom') {
-      const parsedStart = customStartDate ? new Date(`${customStartDate}T00:00:00`) : subDays(now, 14);
-      const parsedEnd = customEndDate ? new Date(`${customEndDate}T23:59:59`) : now;
+      const parsedStart = (customStartDate && safeParseDate(`${customStartDate}T00:00:00`)) || subDays(now, 14);
+      const parsedEnd = (customEndDate && safeParseDate(`${customEndDate}T23:59:59`)) || now;
       const start = parsedStart <= parsedEnd ? startOfDay(parsedStart) : startOfDay(parsedEnd);
       const end = parsedEnd >= parsedStart ? endOfDay(parsedEnd) : endOfDay(parsedStart);
       const diffMs = Math.max(86400000, end.getTime() - start.getTime());
@@ -469,23 +539,389 @@ export default function FullPerformancePage() {
     formatDate,
   ]);
 
+  const temporalTrends = useMemo(() => {
+    if (!mounted) return null;
+
+    const now = new Date();
+    const canUseMonthlySummaries =
+      institutionFilter === 'ALL' && regionFilter === 'ALL' && officerFilter === 'ALL';
+
+    // Helper to extract scoped Ethio/Safaricom counts from a DailyReport
+    const getScopedReportCarrierCounts = (rep: DailyReport) => {
+      const rawEthio = Math.max(0, Number(rep.ethioCount || 0));
+      const rawSafaricom = Math.max(0, Number(rep.safaricomCount || 0));
+      const rawTotal = Math.max(0, Number(rep.total || rawEthio + rawSafaricom));
+
+      if (institutionFilter === 'INSTITUTIONS_ONLY' && rawTotal > 0) {
+        const hasInst =
+          Boolean(getReportInstitutionName(rep)) ||
+          Boolean(rep.isSchoolRegistration || rep.isInstitutionRegistration);
+        const instPart =
+          typeof rep.studentCount === 'number'
+            ? Math.min(rawTotal, Math.max(0, rep.studentCount))
+            : hasInst
+            ? rawTotal
+            : 0;
+        const ratio = instPart / rawTotal;
+        const ethio = Math.round(rawEthio * ratio);
+        const safaricom = Math.max(0, instPart - ethio);
+        return { ethio, safaricom, total: instPart };
+      }
+
+      if (institutionFilter === 'INDIVIDUALS_ONLY' && rawTotal > 0) {
+        const hasInst =
+          Boolean(getReportInstitutionName(rep)) ||
+          Boolean(rep.isSchoolRegistration || rep.isInstitutionRegistration);
+        const instPart =
+          typeof rep.studentCount === 'number'
+            ? Math.min(rawTotal, Math.max(0, rep.studentCount))
+            : hasInst
+            ? rawTotal
+            : 0;
+        const indivPart =
+          typeof rep.nonStudentCount === 'number'
+            ? Math.min(rawTotal, Math.max(0, rep.nonStudentCount))
+            : Math.max(0, rawTotal - instPart);
+        const ratio = indivPart / rawTotal;
+        const ethio = Math.round(rawEthio * ratio);
+        const safaricom = Math.max(0, indivPart - ethio);
+        return { ethio, safaricom, total: indivPart };
+      }
+
+      return { ethio: rawEthio, safaricom: rawSafaricom, total: rawEthio + rawSafaricom || rawTotal };
+    };
+
+    // 1. Build Daily Map from daily_reports (when not narrowed by region/officer) and registrations fallback
+    const dayMap = new Map<string, { date: Date; ethio: number; safaricom: number; total: number }>();
+
+    if (regionFilter === 'ALL' && officerFilter === 'ALL') {
+      (scopedReportsByInst || []).forEach((rep) => {
+        const parsed = safeParseDate(rep.date);
+        if (!parsed) return;
+        const dateKey = format(parsed, 'yyyy-MM-dd');
+        const counts = getScopedReportCarrierCounts(rep);
+        const existing = dayMap.get(dateKey);
+        if (existing) {
+          existing.ethio += counts.ethio;
+          existing.safaricom += counts.safaricom;
+          existing.total += counts.total;
+        } else {
+          dayMap.set(dateKey, {
+            date: startOfDay(parsed),
+            ethio: counts.ethio,
+            safaricom: counts.safaricom,
+            total: counts.total,
+          });
+        }
+      });
+    }
+
+    // Group registrations by date for dates without a daily_report (or when region/officer filter is active)
+    const regDayMap = new Map<string, { date: Date; ethio: number; safaricom: number; total: number }>();
+    (scopedRegistrationsByInst || []).forEach((reg) => {
+      const parsed = safeParseDate(reg.submissionDate);
+      if (!parsed) return;
+      const dateKey = format(parsed, 'yyyy-MM-dd');
+      const isSaf = isSafaricomPhone(reg.phone);
+      const existing = regDayMap.get(dateKey);
+      if (existing) {
+        if (isSaf) existing.safaricom += 1;
+        else existing.ethio += 1;
+        existing.total += 1;
+      } else {
+        regDayMap.set(dateKey, {
+          date: startOfDay(parsed),
+          ethio: isSaf ? 0 : 1,
+          safaricom: isSaf ? 1 : 0,
+          total: 1,
+        });
+      }
+    });
+
+    regDayMap.forEach((val, key) => {
+      if (!dayMap.has(key)) {
+        dayMap.set(key, val);
+      }
+    });
+
+    // 2. Build Monthly Map combining monthly_summaries (like Grand Ledger) + dayMap
+    const monthReportMap = new Map<
+      string,
+      { year: number; monthIdx: number; ethio: number; safaricom: number; total: number }
+    >();
+    dayMap.forEach((entry) => {
+      const y = entry.date.getFullYear();
+      const m = entry.date.getMonth();
+      const key = `${y}-${String(m + 1).padStart(2, '0')}`;
+      const existing = monthReportMap.get(key);
+      if (existing) {
+        existing.ethio += entry.ethio;
+        existing.safaricom += entry.safaricom;
+        existing.total += entry.total;
+      } else {
+        monthReportMap.set(key, {
+          year: y,
+          monthIdx: m,
+          ethio: entry.ethio,
+          safaricom: entry.safaricom,
+          total: entry.total,
+        });
+      }
+    });
+
+    const summaryMonthMap = new Map<
+      string,
+      { year: number; monthIdx: number; ethio: number; safaricom: number; total: number }
+    >();
+    if (canUseMonthlySummaries && summaries) {
+      summaries.forEach((s) => {
+        const mIdx = MONTHS.indexOf(s.month);
+        const yNum = parseInt(s.year, 10);
+        if (mIdx === -1 || !yNum) return;
+        const key = `${yNum}-${String(mIdx + 1).padStart(2, '0')}`;
+        const ethio = Math.max(0, Number(s.ethio || 0));
+        const safaricom = Math.max(0, Number(s.safaricom || 0));
+        const total = ethio + safaricom || Math.max(0, Number(s.total || 0));
+        const existing = summaryMonthMap.get(key);
+        if (existing) {
+          existing.ethio += ethio;
+          existing.safaricom += safaricom;
+          existing.total += total;
+        } else {
+          summaryMonthMap.set(key, { year: yNum, monthIdx: mIdx, ethio, safaricom, total });
+        }
+      });
+    }
+
+    const unifiedMonthKeys = new Set<string>([
+      ...Array.from(monthReportMap.keys()),
+      ...Array.from(summaryMonthMap.keys()),
+    ]);
+
+    const currentYear = now.getFullYear();
+    const currentMonthIdx = now.getMonth();
+
+    const unifiedMonths = Array.from(unifiedMonthKeys)
+      .sort((a, b) => a.localeCompare(b))
+      .map((key) => {
+        const fromRep = monthReportMap.get(key);
+        const fromSum = summaryMonthMap.get(key);
+        const year = fromSum?.year ?? fromRep?.year ?? currentYear;
+        const monthIdx = fromSum?.monthIdx ?? fromRep?.monthIdx ?? currentMonthIdx;
+        const isCurrentMonth = year === currentYear && monthIdx === currentMonthIdx;
+
+        // Match Grand Ledger (/full-registration): finalized past months use monthly_summaries when available,
+        // active current month uses live daily_reports when available (falling back to summary if higher)
+        const chosen = isCurrentMonth
+          ? fromRep && fromRep.total >= (fromSum?.total || 0)
+            ? fromRep
+            : fromSum || fromRep!
+          : fromSum && fromSum.total > 0
+          ? fromSum
+          : fromRep!;
+
+        const monthDate = new Date(year, monthIdx, 1);
+        return {
+          key,
+          year,
+          monthIdx,
+          date: monthDate,
+          label: `${MONTHS[monthIdx].substring(0, 3)} '${String(year).slice(-2)}`,
+          fullLabel: `${MONTHS[monthIdx]} ${year}`,
+          dateStr: key,
+          ethio: chosen.ethio,
+          safaricom: chosen.safaricom,
+          value: chosen.total,
+        };
+      });
+
+    // 3. Build Daily Trend & Totals based on selected analysisScope
+    let days: Date[] = [];
+    if (analysisScope === '7d') {
+      days = eachDayOfInterval({ start: subDays(now, 6), end: now });
+    } else if (analysisScope === 'current') {
+      days = eachDayOfInterval({ start: startOfMonth(now), end: now });
+    } else if (analysisScope === 'last_month') {
+      const prev = subMonths(now, 1);
+      days = eachDayOfInterval({ start: startOfMonth(prev), end: endOfMonth(prev) });
+    } else if (analysisScope === 'custom' && horizonIntervals.current) {
+      days = eachDayOfInterval({
+        start: horizonIntervals.current.start,
+        end: horizonIntervals.current.end,
+      });
+    } else {
+      // 'history' (All Time): end at latest active report date (or today if none) so 30-day daily view is never blank
+      const sortedDayEntries = Array.from(dayMap.values()).sort(
+        (a, b) => a.date.getTime() - b.date.getTime()
+      );
+      const latestActiveDate =
+        sortedDayEntries.length > 0
+          ? sortedDayEntries[sortedDayEntries.length - 1].date
+          : now;
+      days = eachDayOfInterval({ start: subDays(latestActiveDate, 29), end: latestActiveDate });
+    }
+
+    let peakCount = -1;
+    let peakLabel = 'No Data';
+    let totalEthio = 0;
+    let totalSafaricom = 0;
+    let totalCombined = 0;
+
+    let dailyTrend = days.map((date) => {
+      const dateStr = format(date, 'yyyy-MM-dd');
+      const entry = dayMap.get(dateStr);
+      const ethio = entry?.ethio || 0;
+      const safaricom = entry?.safaricom || 0;
+      const dayTotal = entry?.total || 0;
+
+      if (analysisScope !== 'history') {
+        totalEthio += ethio;
+        totalSafaricom += safaricom;
+        totalCombined += dayTotal;
+        if (dayTotal > peakCount && dayTotal > 0) {
+          peakCount = dayTotal;
+          peakLabel = format(date, 'MMMM dd');
+        }
+      }
+
+      return {
+        label: format(date, 'MMM dd'),
+        fullLabel: format(date, 'MMMM dd, yyyy'),
+        dateStr,
+        value: dayTotal,
+        ethio,
+        safaricom,
+      };
+    });
+
+    // If 'current' or 'last_month' has a finalized monthly_summary with higher/only totals than daily reports
+    if (analysisScope === 'current' || analysisScope === 'last_month') {
+      const targetDate = analysisScope === 'current' ? now : subMonths(now, 1);
+      const mKey = `${targetDate.getFullYear()}-${String(targetDate.getMonth() + 1).padStart(2, '0')}`;
+      const mEntry = unifiedMonths.find((m) => m.key === mKey);
+      if (mEntry && mEntry.value > totalCombined) {
+        totalEthio = mEntry.ethio;
+        totalSafaricom = mEntry.safaricom;
+        totalCombined = mEntry.value;
+        if (peakCount <= 0) {
+          peakCount = mEntry.value;
+          peakLabel = mEntry.fullLabel;
+        }
+        // If no daily entries existed in this month, show the monthly summary breakdown across the chart
+        const hasAnyDaily = dailyTrend.some((d) => d.value > 0);
+        if (!hasAnyDaily && mEntry.value > 0) {
+          dailyTrend = [
+            {
+              label: mEntry.label,
+              fullLabel: `${mEntry.fullLabel} (Monthly Summary)`,
+              dateStr: mEntry.key,
+              value: mEntry.value,
+              ethio: mEntry.ethio,
+              safaricom: mEntry.safaricom,
+            },
+          ];
+        }
+      }
+    }
+
+    // In 'history' (All Time) mode, aggregate across ALL unified months (matching Grand Ledger)
+    if (analysisScope === 'history') {
+      unifiedMonths.forEach((m) => {
+        totalEthio += m.ethio;
+        totalSafaricom += m.safaricom;
+        totalCombined += m.value;
+      });
+
+      // Find all-time daily peak across all dayMap entries, or fall back to peak month
+      dayMap.forEach((entry) => {
+        if (entry.total > peakCount && entry.total > 0) {
+          peakCount = entry.total;
+          peakLabel = format(entry.date, 'MMMM dd, yyyy');
+        }
+      });
+
+      if (peakCount <= 0 && unifiedMonths.length > 0) {
+        unifiedMonths.forEach((m) => {
+          if (m.value > peakCount && m.value > 0) {
+            peakCount = m.value;
+            peakLabel = m.fullLabel;
+          }
+        });
+      }
+    }
+
+    const monthlyTrend =
+      analysisScope === 'history'
+        ? unifiedMonths
+        : unifiedMonths.filter((m) => {
+            if (!horizonIntervals.current) return true;
+            const mStart = startOfMonth(m.date);
+            const mEnd = endOfMonth(m.date);
+            return (
+              mStart <= horizonIntervals.current.end && mEnd >= horizonIntervals.current.start
+            );
+          });
+
+    const hasMonthlySeries = monthlyTrend.length > 0;
+    const hasDailyActivity = dailyTrend.some((d) => d.value > 0);
+    const effectiveGranularity: 'daily' | 'monthly' =
+      trendGranularity === 'monthly' && hasMonthlySeries
+        ? 'monthly'
+        : trendGranularity === 'daily' && hasDailyActivity
+        ? 'daily'
+        : analysisScope === 'history' && (monthlyTrend.length > 1 || !hasDailyActivity) && hasMonthlySeries
+        ? 'monthly'
+        : 'daily';
+
+    const activeTrend =
+      effectiveGranularity === 'monthly' && monthlyTrend.length > 0 ? monthlyTrend : dailyTrend;
+
+    const ethioPct = calculateExactRate(totalEthio, totalCombined);
+    const safaricomPct = calculateExactRate(totalSafaricom, totalCombined);
+
+    return {
+      dailyTrend: activeTrend,
+      rawDailyTrend: dailyTrend,
+      monthlyTrend,
+      effectiveGranularity,
+      canToggleGranularity: hasMonthlySeries && hasDailyActivity,
+      peakDay: peakLabel,
+      peakAmount: peakCount > -1 ? peakCount : 0,
+      totalEthio,
+      totalSafaricom,
+      totalCombined,
+      ethioPct,
+      safaricomPct,
+    };
+  }, [
+    scopedReportsByInst,
+    scopedRegistrationsByInst,
+    summaries,
+    institutionFilter,
+    regionFilter,
+    officerFilter,
+    mounted,
+    analysisScope,
+    horizonIntervals,
+    trendGranularity,
+  ]);
+
   const stats = useMemo(() => {
     if (!scopedRegistrationsByInst || !mounted) return null;
 
     const scopeRegs = horizonIntervals.current
-      ? scopedRegistrationsByInst.filter((r) =>
-          isWithinInterval(new Date(r.submissionDate), horizonIntervals.current!)
-        )
+      ? scopedRegistrationsByInst.filter((r) => {
+          const d = safeParseDate(r.submissionDate);
+          return d ? isWithinInterval(d, horizonIntervals.current!) : false;
+        })
       : scopedRegistrationsByInst;
 
-    const prevRegs = scopedRegistrationsByInst.filter((r) =>
-      isWithinInterval(new Date(r.submissionDate), horizonIntervals.previous)
-    );
+    const prevRegs = scopedRegistrationsByInst.filter((r) => {
+      const d = safeParseDate(r.submissionDate);
+      return d ? isWithinInterval(d, horizonIntervals.previous) : false;
+    });
 
-    const total = scopeRegs.length;
-    if (total === 0) return null;
-
-    const counts = {
+    let counts = {
       processed: scopeRegs.filter((r) => r.status === 'Processed').length,
       processing: scopeRegs.filter(
         (r) => r.status === 'Processing' || r.status === 'Pending Review'
@@ -494,9 +930,50 @@ export default function FullPerformancePage() {
       failed: scopeRegs.filter((r) => r.status === 'Failed').length,
     };
 
-    const exactTotal =
+    let exactTotal =
       counts.processed + counts.processing + counts.rejected + counts.failed;
-    if (exactTotal === 0) return null;
+
+    // Fallback to monthly_summaries status breakdown when individual registrations are 0 for the scope
+    if (
+      exactTotal === 0 &&
+      institutionFilter === 'ALL' &&
+      regionFilter === 'ALL' &&
+      officerFilter === 'ALL' &&
+      summaries?.length
+    ) {
+      const scopedSummaries = summaries.filter((s) => {
+        const mIdx = MONTHS.indexOf(s.month);
+        const yNum = parseInt(s.year, 10);
+        if (mIdx === -1 || !yNum) return false;
+        if (!horizonIntervals.current) return true;
+        const mDate = new Date(yNum, mIdx, 15);
+        return isWithinInterval(mDate, horizonIntervals.current);
+      });
+
+      const sumProcessed = scopedSummaries.reduce((acc, s) => acc + Number(s.processed || 0), 0);
+      const sumProcessing = scopedSummaries.reduce(
+        (acc, s) => acc + Number(s.processing || 0) + Number(s.pendingReview || 0),
+        0
+      );
+      const sumRejected = scopedSummaries.reduce((acc, s) => acc + Number(s.rejected || 0), 0);
+      const sumFailed = scopedSummaries.reduce((acc, s) => acc + Number(s.failed || 0), 0);
+      const sumStatusTotal = sumProcessed + sumProcessing + sumRejected + sumFailed;
+
+      if (sumStatusTotal > 0) {
+        counts = {
+          processed: sumProcessed,
+          processing: sumProcessing,
+          rejected: sumRejected,
+          failed: sumFailed,
+        };
+        exactTotal = sumStatusTotal;
+      }
+    }
+
+    // If both individual registrations and monthly summary statuses are 0, only return null if telecom intake is also 0
+    if (exactTotal === 0 && (!temporalTrends || temporalTrends.totalCombined === 0)) {
+      return null;
+    }
 
     // Full Rejection & Failure Reasons Breakdown
     const reasonMap: Record<string, { count: number; status: 'Rejected' | 'Failed' }> = {};
@@ -694,14 +1171,21 @@ export default function FullPerformancePage() {
       }))
       .sort((a, b) => b.total - a.total);
 
-    // SLA Records Needed & Top Bottleneck
+    // Queue-Aware SLA Records Needed & Top Bottleneck
     const targetFraction = Math.min(0.99, Math.max(0.01, slaTargetPct / 100));
+    const neededAtCurrentTotal = Math.ceil(targetFraction * exactTotal) - counts.processed;
     const slaRecordsNeeded =
-      rates.processed >= slaTargetPct
+      exactTotal === 0 || rates.processed >= slaTargetPct
         ? 0
-        : Math.max(
+        : neededAtCurrentTotal <= counts.processing
+        ? Math.max(1, neededAtCurrentTotal)
+        : counts.processing +
+          Math.max(
             1,
-            Math.ceil((targetFraction * exactTotal - counts.processed) / (1 - targetFraction))
+            Math.ceil(
+              (targetFraction * exactTotal - (counts.processed + counts.processing)) /
+                (1 - targetFraction)
+            )
           );
 
     const topInstBottleneck = [...topInstitutions].sort((a, b) => b.processing - a.processing)[0];
@@ -728,74 +1212,18 @@ export default function FullPerformancePage() {
       slaRecordsNeeded,
       topBottleneck,
     };
-  }, [scopedRegistrationsByInst, mounted, horizonIntervals, analysisScope, slaTargetPct]);
-
-  const temporalTrends = useMemo(() => {
-    if (!scopedReportsByInst || !mounted) return null;
-
-    const now = new Date();
-    let days: Date[];
-    if (analysisScope === '7d') {
-      days = eachDayOfInterval({ start: subDays(now, 6), end: now });
-    } else if (analysisScope === 'current') {
-      days = eachDayOfInterval({ start: startOfMonth(now), end: now });
-    } else if (analysisScope === 'last_month') {
-      const prev = subMonths(now, 1);
-      days = eachDayOfInterval({ start: startOfMonth(prev), end: endOfMonth(prev) });
-    } else if (analysisScope === 'custom' && horizonIntervals.current) {
-      days = eachDayOfInterval({
-        start: horizonIntervals.current.start,
-        end: horizonIntervals.current.end,
-      });
-    } else {
-      days = eachDayOfInterval({ start: subDays(now, 29), end: now });
-    }
-
-    let peakCount = -1;
-    let peakDay: Date | null = null;
-    let totalEthio = 0;
-    let totalSafaricom = 0;
-    let totalCombined = 0;
-
-    const dailyTrend = days.map((date) => {
-      const dateStr = format(date, 'yyyy-MM-dd');
-      const dayReports = scopedReportsByInst.filter((r) => r.date === dateStr);
-      const ethio = dayReports.reduce((acc, curr) => acc + Number(curr.ethioCount || 0), 0);
-      const safaricom = dayReports.reduce((acc, curr) => acc + Number(curr.safaricomCount || 0), 0);
-      const dayTotal = dayReports.reduce((acc, curr) => acc + Number(curr.total || 0), 0);
-
-      totalEthio += ethio;
-      totalSafaricom += safaricom;
-      totalCombined += dayTotal;
-
-      if (dayTotal > peakCount) {
-        peakCount = dayTotal;
-        peakDay = date;
-      }
-
-      return {
-        label: format(date, 'MMM dd'),
-        dateStr,
-        value: dayTotal,
-        ethio,
-        safaricom,
-      };
-    });
-
-    const ethioPct = calculateExactRate(totalEthio, totalCombined);
-    const safaricomPct = calculateExactRate(totalSafaricom, totalCombined);
-
-    return {
-      dailyTrend,
-      peakDay: peakDay ? format(peakDay, 'MMMM dd') : 'No Data',
-      peakAmount: peakCount > -1 ? peakCount : 0,
-      totalEthio,
-      totalSafaricom,
-      totalCombined,
-      ethioPct,
-      safaricomPct,
-    };
-  }, [scopedReportsByInst, mounted, analysisScope, horizonIntervals]);
+  }, [
+    scopedRegistrationsByInst,
+    summaries,
+    institutionFilter,
+    regionFilter,
+    officerFilter,
+    temporalTrends,
+    mounted,
+    horizonIntervals,
+    analysisScope,
+    slaTargetPct,
+  ]);
 
   // Export Official Intel Excel Report
   const handleExportExcel = () => {
@@ -1026,7 +1454,7 @@ export default function FullPerformancePage() {
     setTimeout(() => setIsExporting(false), 500);
   };
 
-  if (isUserLoading || isRegsLoading || isReportsLoading) {
+  if (isUserLoading || isProfileLoading || isRegsLoading || isReportsLoading || isSummariesLoading) {
     return (
       <div className="flex h-[60vh] items-center justify-center">
         <Loader2 className="h-10 w-10 animate-spin text-primary opacity-20" />
@@ -1332,7 +1760,7 @@ export default function FullPerformancePage() {
               value={stats.rates.processed}
               count={stats.counts.processed}
               totalCount={stats.total}
-              color={getThresholdColor(stats.rates.processed)}
+              color={getThresholdColor(stats.rates.processed, slaTargetPct)}
               trend={stats.trends.processed}
               description={t.intelMatrix.gaugeSuccessDesc}
               inverseTrend={false}
@@ -1499,7 +1927,7 @@ export default function FullPerformancePage() {
                   aria-hidden="true"
                   className="pointer-events-none absolute -top-24 right-16 h-48 w-48 rounded-full bg-primary/15 blur-3xl"
                 />
-                <CardHeader className="border-b border-slate-200/70 dark:border-slate-700/60 py-5 px-6 md:px-8 flex flex-col sm:flex-row sm:items-center justify-between gap-4 relative z-10">
+                <CardHeader className="border-b border-slate-200/70 dark:border-slate-700/60 py-5 px-6 md:px-8 flex flex-col lg:flex-row lg:items-center justify-between gap-4 relative z-10">
                   <div>
                     <CardTitle className="text-base font-bold text-slate-900 dark:text-white flex items-center gap-2">
                       <Activity className="h-4 w-4 text-primary" /> {t.intelMatrix.velocityCardTitle}
@@ -1508,31 +1936,73 @@ export default function FullPerformancePage() {
                       {t.intelMatrix.velocityCardSubtitle.replace('{horizon}', horizonIntervals.label)}
                     </p>
                   </div>
-                  <div className="flex items-center gap-1 p-1 rounded-xl clay-well">
-                    <button
-                      type="button"
-                      onClick={() => setVelocityView('network')}
-                      className={cn(
-                        'px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer',
-                        velocityView === 'network'
-                          ? 'bg-primary text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-300'
-                      )}
-                    >
-                      {t.intelMatrix.ethioVsSafaricomBtn}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setVelocityView('combined')}
-                      className={cn(
-                        'px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer',
-                        velocityView === 'combined'
-                          ? 'bg-primary text-white shadow-sm'
-                          : 'text-slate-600 dark:text-slate-300'
-                      )}
-                    >
-                      {t.intelMatrix.combinedTotalBtn}
-                    </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {temporalTrends?.canToggleGranularity && (
+                      <div className="flex items-center gap-1 p-1 rounded-xl clay-well">
+                        <button
+                          type="button"
+                          onClick={() => setTrendGranularity('monthly')}
+                          className={cn(
+                            'px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer',
+                            temporalTrends.effectiveGranularity === 'monthly'
+                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300'
+                          )}
+                        >
+                          Monthly
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setTrendGranularity('daily')}
+                          className={cn(
+                            'px-2.5 py-1 rounded-lg text-[11px] font-bold transition-all cursor-pointer',
+                            temporalTrends.effectiveGranularity === 'daily'
+                              ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900 shadow-sm'
+                              : 'text-slate-600 dark:text-slate-300'
+                          )}
+                        >
+                          Daily
+                        </button>
+                      </div>
+                    )}
+                    <div className="flex items-center gap-1 p-1 rounded-xl clay-well">
+                      <button
+                        type="button"
+                        onClick={() => setVelocityView('network')}
+                        className={cn(
+                          'px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                          velocityView === 'network'
+                            ? 'bg-primary text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300'
+                        )}
+                      >
+                        {t.intelMatrix.ethioVsSafaricomBtn}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVelocityView('bars')}
+                        className={cn(
+                          'px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                          velocityView === 'bars'
+                            ? 'bg-primary text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300'
+                        )}
+                      >
+                        Side-by-Side
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setVelocityView('combined')}
+                        className={cn(
+                          'px-3 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer',
+                          velocityView === 'combined'
+                            ? 'bg-primary text-white shadow-sm'
+                            : 'text-slate-600 dark:text-slate-300'
+                        )}
+                      >
+                        {t.intelMatrix.combinedTotalBtn}
+                      </button>
+                    </div>
                   </div>
                 </CardHeader>
                 <CardContent className="p-5 md:p-7 space-y-5 relative z-10">
@@ -1594,119 +2064,291 @@ export default function FullPerformancePage() {
                     </div>
                   </div>
 
+                  {/* Head-to-Head Ethio vs Safaricom Share Bar & Legend */}
+                  <div className="clay-well px-4 py-3 rounded-2xl space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-bold">
+                      <div className="flex items-center gap-4">
+                        <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400">
+                          <span className="h-2.5 w-2.5 rounded-full bg-emerald-500 shadow-[0_0_8px_#10b981]" />
+                          Ethio Telecom ({temporalTrends?.ethioPct || 0}%)
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 text-orange-600 dark:text-orange-400">
+                          <span className="h-2.5 w-2.5 rounded-full bg-orange-500 shadow-[0_0_8px_#f97316]" />
+                          Safaricom ({temporalTrends?.safaricomPct || 0}%)
+                        </span>
+                      </div>
+                      <span className="text-slate-500 dark:text-slate-400 tabular-nums">
+                        {(temporalTrends?.totalCombined || 0) > 0
+                          ? (temporalTrends?.totalEthio || 0) >= (temporalTrends?.totalSafaricom || 0)
+                            ? `Ethio Telecom +${formatNumber(
+                                (temporalTrends?.totalEthio || 0) -
+                                  (temporalTrends?.totalSafaricom || 0)
+                              )} (+${Number(
+                                (
+                                  (temporalTrends?.ethioPct || 0) -
+                                  (temporalTrends?.safaricomPct || 0)
+                                ).toFixed(2)
+                              )}%)`
+                            : `Safaricom +${formatNumber(
+                                (temporalTrends?.totalSafaricom || 0) -
+                                  (temporalTrends?.totalEthio || 0)
+                              )} (+${Number(
+                                (
+                                  (temporalTrends?.safaricomPct || 0) -
+                                  (temporalTrends?.ethioPct || 0)
+                                ).toFixed(2)
+                              )}%)`
+                          : '0 Records'}
+                      </span>
+                    </div>
+                    <div className="h-2.5 w-full rounded-full bg-slate-200/80 dark:bg-slate-800 overflow-hidden flex">
+                      <div
+                        className="h-full bg-emerald-500 transition-all duration-500"
+                        style={{
+                          width: `${
+                            (temporalTrends?.totalCombined || 0) > 0
+                              ? temporalTrends?.ethioPct || 0
+                              : 50
+                          }%`,
+                        }}
+                      />
+                      <div
+                        className="h-full bg-orange-500 transition-all duration-500"
+                        style={{
+                          width: `${
+                            (temporalTrends?.totalCombined || 0) > 0
+                              ? temporalTrends?.safaricomPct || 0
+                              : 50
+                          }%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+
                   <div className="clay-well p-4 h-[290px] w-full">
                     <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart
-                        data={temporalTrends?.dailyTrend || []}
-                        margin={{ top: 10, right: 10, left: -12, bottom: 0 }}
-                      >
-                        <defs>
-                          <linearGradient id="colorDaily" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity={0.42} />
-                            <stop offset="55%" stopColor="hsl(var(--primary))" stopOpacity={0.14} />
-                            <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity={0} />
-                          </linearGradient>
-                          <linearGradient id="colorEthio" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor="#10b981" stopOpacity={0.4} />
-                            <stop offset="100%" stopColor="#10b981" stopOpacity={0} />
-                          </linearGradient>
-                          <linearGradient id="colorSafaricom" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="0%" stopColor="#f97316" stopOpacity={0.4} />
-                            <stop offset="100%" stopColor="#f97316" stopOpacity={0} />
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" vertical={false} />
-                        <XAxis
-                          dataKey="label"
-                          axisLine={false}
-                          tickLine={false}
-                          tick={{
-                            fontSize: 10,
-                            fontWeight: 600,
-                            fill: 'hsl(var(--muted-foreground))',
-                          }}
-                        />
-                        <YAxis
-                          axisLine={false}
-                          tickLine={false}
-                          tick={{
-                            fontSize: 10,
-                            fontWeight: 600,
-                            fill: 'hsl(var(--muted-foreground))',
-                          }}
-                        />
-                        <RechartsTooltip
-                          cursor={{
-                            stroke: 'hsl(var(--primary))',
-                            strokeWidth: 1,
-                            strokeDasharray: '4 4',
-                          }}
-                          content={({ active, payload }) => {
-                            if (active && payload?.length) {
-                              const row = payload[0].payload;
-                              return (
-                                <div className="glass-chart-tooltip p-3.5 space-y-1.5">
-                                  <p className="text-xs font-bold text-muted-foreground">
-                                    {row.label}
-                                  </p>
-                                  <div className="flex items-center justify-between gap-4 text-xs">
-                                    <span className="font-semibold text-emerald-500">
-                                      Ethio Telecom:
-                                    </span>
-                                    <span className="font-bold tabular-nums">{row.ethio}</span>
-                                  </div>
-                                  <div className="flex items-center justify-between gap-4 text-xs">
-                                    <span className="font-semibold text-orange-500">
-                                      Safaricom:
-                                    </span>
-                                    <span className="font-bold tabular-nums">{row.safaricom}</span>
-                                  </div>
-                                  <div className="pt-1 border-t border-white/20 flex items-center justify-between gap-4 text-xs">
-                                    <span className="font-bold text-primary">{t.intelMatrix.totalDailyIntakeLabel}:</span>
-                                    <span className="font-black tabular-nums">{row.value}</span>
-                                  </div>
-                                </div>
-                              );
-                            }
-                            return null;
-                          }}
-                        />
-                        {velocityView === 'network' ? (
-                          <>
-                            <Area
-                              type="monotone"
-                              dataKey="ethio"
-                              stroke="#10b981"
-                              strokeWidth={2.5}
-                              fillOpacity={1}
-                              fill="url(#colorEthio)"
-                            />
-                            <Area
-                              type="monotone"
-                              dataKey="safaricom"
-                              stroke="#f97316"
-                              strokeWidth={2.5}
-                              fillOpacity={1}
-                              fill="url(#colorSafaricom)"
-                            />
-                          </>
-                        ) : (
-                          <Area
-                            type="monotone"
-                            dataKey="value"
-                            stroke="hsl(var(--primary))"
-                            strokeWidth={2.75}
-                            fillOpacity={1}
-                            fill="url(#colorDaily)"
-                            activeDot={{
-                              r: 5,
-                              strokeWidth: 2,
-                              stroke: '#ffffff',
-                              fill: 'hsl(var(--primary))',
+                      {velocityView === 'bars' ? (
+                        <BarChart
+                          data={temporalTrends?.dailyTrend || []}
+                          margin={{ top: 10, right: 10, left: -12, bottom: 0 }}
+                        >
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                          <XAxis
+                            dataKey="label"
+                            axisLine={false}
+                            tickLine={false}
+                            tick={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              fill: 'hsl(var(--muted-foreground))',
                             }}
                           />
-                        )}
-                      </AreaChart>
+                          <YAxis
+                            axisLine={false}
+                            tickLine={false}
+                            tick={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              fill: 'hsl(var(--muted-foreground))',
+                            }}
+                          />
+                          <RechartsTooltip
+                            cursor={{ fill: 'rgba(148, 163, 184, 0.08)' }}
+                            content={({ active, payload }) => {
+                              if (active && payload?.length) {
+                                const row = payload[0].payload;
+                                const rowEthioPct = calculateExactRate(row.ethio || 0, row.value || 0);
+                                const rowSafPct = calculateExactRate(row.safaricom || 0, row.value || 0);
+                                return (
+                                  <div className="glass-chart-tooltip p-3.5 space-y-1.5 min-w-[190px]">
+                                    <p className="text-xs font-bold text-muted-foreground">
+                                      {row.fullLabel || row.label}
+                                    </p>
+                                    <div className="flex items-center justify-between gap-4 text-xs">
+                                      <span className="font-semibold text-emerald-500 flex items-center gap-1.5">
+                                        <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                                        Ethio Telecom:
+                                      </span>
+                                      <span className="font-bold tabular-nums">
+                                        {formatNumber(row.ethio || 0)} ({rowEthioPct}%)
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-4 text-xs">
+                                      <span className="font-semibold text-orange-500 flex items-center gap-1.5">
+                                        <span className="h-2 w-2 rounded-full bg-orange-500" />
+                                        Safaricom:
+                                      </span>
+                                      <span className="font-bold tabular-nums">
+                                        {formatNumber(row.safaricom || 0)} ({rowSafPct}%)
+                                      </span>
+                                    </div>
+                                    <div className="pt-1 border-t border-white/20 flex items-center justify-between gap-4 text-xs">
+                                      <span className="font-bold text-primary">
+                                        {t.intelMatrix.totalDailyIntakeLabel}:
+                                      </span>
+                                      <span className="font-black tabular-nums">
+                                        {formatNumber(row.value || 0)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              return null;
+                            }}
+                          />
+                          <Bar
+                            dataKey="ethio"
+                            name="Ethio Telecom"
+                            fill="#10b981"
+                            radius={[6, 6, 0, 0]}
+                          />
+                          <Bar
+                            dataKey="safaricom"
+                            name="Safaricom"
+                            fill="#f97316"
+                            radius={[6, 6, 0, 0]}
+                          />
+                        </BarChart>
+                      ) : (
+                        <AreaChart
+                          data={temporalTrends?.dailyTrend || []}
+                          margin={{ top: 10, right: 10, left: -12, bottom: 0 }}
+                        >
+                          <defs>
+                            <linearGradient id="colorDaily" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="hsl(var(--primary))" stopOpacity={0.42} />
+                              <stop offset="55%" stopColor="hsl(var(--primary))" stopOpacity={0.14} />
+                              <stop offset="100%" stopColor="hsl(var(--primary))" stopOpacity={0} />
+                            </linearGradient>
+                            <linearGradient id="colorEthio" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#10b981" stopOpacity={0.4} />
+                              <stop offset="100%" stopColor="#10b981" stopOpacity={0} />
+                            </linearGradient>
+                            <linearGradient id="colorSafaricom" x1="0" y1="0" x2="0" y2="1">
+                              <stop offset="0%" stopColor="#f97316" stopOpacity={0.4} />
+                              <stop offset="100%" stopColor="#f97316" stopOpacity={0} />
+                            </linearGradient>
+                          </defs>
+                          <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                          <XAxis
+                            dataKey="label"
+                            axisLine={false}
+                            tickLine={false}
+                            tick={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              fill: 'hsl(var(--muted-foreground))',
+                            }}
+                          />
+                          <YAxis
+                            axisLine={false}
+                            tickLine={false}
+                            tick={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              fill: 'hsl(var(--muted-foreground))',
+                            }}
+                          />
+                          <RechartsTooltip
+                            cursor={{
+                              stroke: 'hsl(var(--primary))',
+                              strokeWidth: 1,
+                              strokeDasharray: '4 4',
+                            }}
+                            content={({ active, payload }) => {
+                              if (active && payload?.length) {
+                                const row = payload[0].payload;
+                                const rowEthioPct = calculateExactRate(row.ethio || 0, row.value || 0);
+                                const rowSafPct = calculateExactRate(row.safaricom || 0, row.value || 0);
+                                return (
+                                  <div className="glass-chart-tooltip p-3.5 space-y-1.5 min-w-[190px]">
+                                    <p className="text-xs font-bold text-muted-foreground">
+                                      {row.fullLabel || row.label}
+                                    </p>
+                                    <div className="flex items-center justify-between gap-4 text-xs">
+                                      <span className="font-semibold text-emerald-500 flex items-center gap-1.5">
+                                        <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                                        Ethio Telecom:
+                                      </span>
+                                      <span className="font-bold tabular-nums">
+                                        {formatNumber(row.ethio || 0)} ({rowEthioPct}%)
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-4 text-xs">
+                                      <span className="font-semibold text-orange-500 flex items-center gap-1.5">
+                                        <span className="h-2 w-2 rounded-full bg-orange-500" />
+                                        Safaricom:
+                                      </span>
+                                      <span className="font-bold tabular-nums">
+                                        {formatNumber(row.safaricom || 0)} ({rowSafPct}%)
+                                      </span>
+                                    </div>
+                                    <div className="pt-1 border-t border-white/20 flex items-center justify-between gap-4 text-xs">
+                                      <span className="font-bold text-primary">
+                                        {t.intelMatrix.totalDailyIntakeLabel}:
+                                      </span>
+                                      <span className="font-black tabular-nums">
+                                        {formatNumber(row.value || 0)}
+                                      </span>
+                                    </div>
+                                  </div>
+                                );
+                              }
+                              return null;
+                            }}
+                          />
+                          {velocityView === 'network' ? (
+                            <>
+                              <Area
+                                type="monotone"
+                                dataKey="ethio"
+                                name="Ethio Telecom"
+                                stroke="#10b981"
+                                strokeWidth={2.5}
+                                fillOpacity={1}
+                                fill="url(#colorEthio)"
+                                activeDot={{
+                                  r: 5,
+                                  strokeWidth: 2,
+                                  stroke: '#ffffff',
+                                  fill: '#10b981',
+                                }}
+                              />
+                              <Area
+                                type="monotone"
+                                dataKey="safaricom"
+                                name="Safaricom"
+                                stroke="#f97316"
+                                strokeWidth={2.5}
+                                fillOpacity={1}
+                                fill="url(#colorSafaricom)"
+                                activeDot={{
+                                  r: 5,
+                                  strokeWidth: 2,
+                                  stroke: '#ffffff',
+                                  fill: '#f97316',
+                                }}
+                              />
+                            </>
+                          ) : (
+                            <Area
+                              type="monotone"
+                              dataKey="value"
+                              name={t.intelMatrix.totalDailyIntakeLabel}
+                              stroke="hsl(var(--primary))"
+                              strokeWidth={2.75}
+                              fillOpacity={1}
+                              fill="url(#colorDaily)"
+                              activeDot={{
+                                r: 5,
+                                strokeWidth: 2,
+                                stroke: '#ffffff',
+                                fill: 'hsl(var(--primary))',
+                              }}
+                            />
+                          )}
+                        </AreaChart>
+                      )}
                     </ResponsiveContainer>
                   </div>
                 </CardContent>

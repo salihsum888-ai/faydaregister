@@ -37,7 +37,7 @@ import { Registration, DashboardStats, UserProfile, DailyReport, AuditLog } from
 import { useToast } from '@/hooks/use-toast';
 import { logAuditAction } from '@/lib/audit';
 import { format } from 'date-fns';
-import { cn } from '@/lib/utils';
+import { cn, safeFormatDate, safeTimeMs } from '@/lib/utils';
 import Link from 'next/link';
 
 import * as XLSX from 'xlsx';
@@ -116,11 +116,7 @@ export default function AdminDashboard() {
     const todayStr = format(new Date(), 'yyyy-MM-dd');
     const todayReports = (reports || []).filter((r) => r.date === todayStr);
     const todayRecords = (registrations || []).filter((r) => {
-      try {
-        return format(new Date(r.submissionDate), 'yyyy-MM-dd') === todayStr;
-      } catch {
-        return false;
-      }
+      return safeFormatDate(r.submissionDate, 'yyyy-MM-dd', '') === todayStr;
     });
 
     if (todayReports.length > 0) {
@@ -239,7 +235,7 @@ export default function AdminDashboard() {
           (r.status === 'Rejected' && r.rejectionReason === 'Biometric Match')
       )
       .sort(
-        (a, b) => new Date(b.submissionDate).getTime() - new Date(a.submissionDate).getTime()
+        (a, b) => safeTimeMs(b.submissionDate) - safeTimeMs(a.submissionDate)
       )
       .slice(0, 5);
   }, [registrations]);
@@ -286,15 +282,16 @@ export default function AdminDashboard() {
   };
 
   const handleExportExcel = () => {
-    if (!filteredRegistrations || filteredRegistrations.length === 0 || !user || !profile)
+    if (!filteredRegistrations || filteredRegistrations.length === 0 || !user || !db)
       return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Admin';
 
     const exportData = filteredRegistrations.map((r) => ({
       ID: r.id,
       Applicant: r.applicantName,
       'Institution Name': r.institutionName || r.schoolName || t.registrationTable.individualCitizen,
-      Date: format(new Date(r.submissionDate), 'yyyy-MM-dd'),
+      Date: safeFormatDate(r.submissionDate, 'yyyy-MM-dd', ''),
       Status: t.common.status[r.status] || r.status,
       Location: r.location,
     }));
@@ -307,7 +304,7 @@ export default function AdminDashboard() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'PERFORMANCE_REVIEW',
       'admin_dashboard',
       `Admin Overview: Generated global XLSX snapshot for ${filteredRegistrations.length} records.`
@@ -321,17 +318,18 @@ export default function AdminDashboard() {
   };
 
   const handleExportPDF = () => {
-    if (!filteredRegistrations || filteredRegistrations.length === 0 || !user || !profile)
+    if (!filteredRegistrations || filteredRegistrations.length === 0 || !user || !db)
       return;
     setIsExporting(true);
+    const actorName = profile?.fullName || user.email?.split('@')[0] || 'Admin';
 
     const pdfDoc = new jsPDF();
-    pdfDoc.text(`Bureau Global Registry Snapshot: ${profile.fullName}`, 14, 15);
+    pdfDoc.text(`Bureau Global Registry Snapshot: ${actorName}`, 14, 15);
     const rows = filteredRegistrations.map((r) => [
-      r.id.substring(0, 15) + '...',
+      (r.id || '').substring(0, 15) + '...',
       r.applicantName,
       r.institutionName || r.schoolName || t.registrationTable.individualCitizen,
-      format(new Date(r.submissionDate), 'MMM dd'),
+      safeFormatDate(r.submissionDate, 'MMM dd', 'N/A'),
       t.common.status[r.status] || r.status,
     ]);
     autoTable(pdfDoc, {
@@ -346,7 +344,7 @@ export default function AdminDashboard() {
     logAuditAction(
       db,
       user,
-      profile.fullName,
+      actorName,
       'PERFORMANCE_REVIEW',
       'admin_dashboard',
       `Admin Overview: Generated global PDF snapshot for ${filteredRegistrations.length} records.`
@@ -883,7 +881,7 @@ export default function AdminDashboard() {
                           {t.common.status[item.status] || item.status}: {item.rejectionReason || t.admin.protocolErrorFallback}
                         </p>
                         <p className="text-[9px] font-mono font-bold text-rose-500/70 pt-1">
-                          RID: {item.id.substring(0, 15)}...
+                          RID: {(item.id || '').substring(0, 15)}...
                         </p>
                       </div>
                     </CardContent>
