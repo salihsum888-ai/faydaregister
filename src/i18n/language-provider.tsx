@@ -11,16 +11,26 @@ import {
   LocaleMeta,
 } from './config';
 import { en, TranslationDictionary } from './locales/en';
-import { am } from './locales/am';
-import { om } from './locales/om';
-import { so } from './locales/so';
 
-const DICTIONARIES: Record<Locale, TranslationDictionary> = {
+const DICTIONARIES: Partial<Record<Locale, TranslationDictionary>> = {
   en,
-  am,
-  om,
-  so,
 };
+
+const LOADERS: Partial<Record<Locale, () => Promise<TranslationDictionary>>> = {
+  am: () => import('./locales/am').then((m) => m.am),
+  om: () => import('./locales/om').then((m) => m.om),
+  so: () => import('./locales/so').then((m) => m.so),
+};
+
+async function ensureDictionaryLoaded(locale: Locale): Promise<TranslationDictionary> {
+  const existing = DICTIONARIES[locale];
+  if (existing) return existing;
+  const loader = LOADERS[locale];
+  if (!loader) return en;
+  const loaded = await loader();
+  DICTIONARIES[locale] = loaded;
+  return loaded;
+}
 
 type NestedKeyOf<ObjectType extends object> = {
   [Key in keyof ObjectType & (string | number)]: ObjectType[Key] extends object
@@ -76,6 +86,7 @@ const ROUTE_TITLE_KEYS: Record<string, keyof TranslationDictionary['pageTitles']
   '/performance': 'performance',
   '/previous': 'previous',
   '/printing': 'printing',
+  '/resend': 'resend',
   '/daily-registrations': 'dailyRegistrations',
   '/registrations': 'registrations',
   '/historical': 'historical',
@@ -85,6 +96,7 @@ const ROUTE_TITLE_KEYS: Record<string, keyof TranslationDictionary['pageTitles']
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocaleState] = useState<Locale>(DEFAULT_LOCALE);
+  const [dictVersion, setDictVersion] = useState(0);
   const pathname = usePathname();
 
   // Restore saved locale on initial mount
@@ -110,6 +122,25 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  // Ensure the selected locale dictionary is loaded on demand
+  useEffect(() => {
+    let cancelled = false;
+    if (!DICTIONARIES[locale]) {
+      ensureDictionaryLoaded(locale)
+        .then(() => {
+          if (!cancelled) {
+            setDictVersion((v) => v + 1);
+          }
+        })
+        .catch(() => {
+          // Keep English fallback on transient chunk failure
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [locale]);
+
   const setLocale = useCallback((next: Locale) => {
     if (!isValidLocale(next)) return;
     setLocaleState(next);
@@ -123,33 +154,33 @@ export function LanguageProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
+  const dict = useMemo<TranslationDictionary>(
+    () => DICTIONARIES[locale] || en,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [locale, dictVersion]
+  );
+
   // Keep <html lang="..."> and <title> synced on route changes and locale switches
   useEffect(() => {
     if (typeof document === 'undefined') return;
     document.documentElement.lang = locale;
     document.documentElement.dataset.locale = locale;
 
-    const dict = DICTIONARIES[locale] || DICTIONARIES.en;
     const titleKey = ROUTE_TITLE_KEYS[pathname] || 'home';
     const localizedTitle = dict.pageTitles[titleKey] || dict.pageTitles.home;
     if (localizedTitle) {
       document.title = localizedTitle;
     }
-  }, [locale, pathname]);
+  }, [locale, pathname, dict]);
 
   const localeMeta = useMemo(
     () => LOCALES.find((l) => l.code === locale) || LOCALES[0],
     [locale]
   );
 
-  const dict = useMemo<TranslationDictionary>(
-    () => DICTIONARIES[locale] || DICTIONARIES.en,
-    [locale]
-  );
-
   const t = useMemo<TranslateCallable>(() => {
     const fn = (key: TranslationKey | string, params?: Record<string, string | number>): string => {
-      const raw = resolvePath(dict, key) ?? resolvePath(DICTIONARIES.en, key) ?? key;
+      const raw = resolvePath(dict, key) ?? resolvePath(en, key) ?? key;
       if (!params) return raw;
       return Object.entries(params).reduce((acc, [k, v]) => {
         return acc.replace(new RegExp(`\\{${k}\\}`, 'g'), String(v));

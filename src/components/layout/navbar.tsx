@@ -39,7 +39,8 @@ import {
   Menu,
   ArrowRight,
   LifeBuoy,
-  Smartphone
+  Smartphone,
+  Send
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { cn, safeTimeMs } from '@/lib/utils';
@@ -343,6 +344,7 @@ export function Navbar() {
     { name: t('nav.performance'), href: '/performance', icon: TrendingUp },
     { name: t('nav.comparison'), href: '/previous', icon: History },
     { name: t('nav.statusCheck'), href: '/status-check', icon: Search },
+    { name: t('nav.resend'), href: '/resend', icon: Send },
     { name: t('nav.printing'), href: '/printing', icon: Printer },
     { name: t('nav.personnel'), href: '/admin/officers', icon: Users },
     { name: t('nav.proxyEntry'), href: '/admin/reports-entry', icon: FilePenLine },
@@ -355,6 +357,7 @@ export function Navbar() {
     { name: t('nav.performance'), href: '/performance', icon: TrendingUp },
     { name: t('nav.comparison'), href: '/previous', icon: History },
     { name: t('nav.statusCheck'), href: '/status-check', icon: Search },
+    { name: t('nav.resend'), href: '/resend', icon: Send },
     { name: t('nav.printing'), href: '/printing', icon: Printer },
     { name: t('nav.dailyReports'), href: '/daily-registrations', icon: CalendarPlus },
     { name: t('nav.records'), href: '/registrations', icon: FileCheck },
