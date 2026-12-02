@@ -12,6 +12,7 @@ import { getLogoInnerShapeClass, getLogoShapeClass, resolveSafeLogoUrl } from '@
 import { UserProfile } from '@/lib/types';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { clearMfaSession } from '@/lib/mfa-session';
 
 interface SuspendedAccountScreenProps {
   profile: UserProfile;
@@ -49,10 +50,7 @@ export function SuspendedAccountScreen({ profile, onSignedOut }: SuspendedAccoun
           lastSeenAt: new Date().toISOString(),
         }).catch(() => {});
       }
-      if (typeof window !== 'undefined') {
-        sessionStorage.removeItem('fayda_mfa_verified');
-        sessionStorage.removeItem('fayda_mfa_verified_uid');
-      }
+      clearMfaSession();
       await signOut(auth);
       if (onSignedOut) {
         onSignedOut();

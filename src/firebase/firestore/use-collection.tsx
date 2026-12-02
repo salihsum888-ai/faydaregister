@@ -60,12 +60,14 @@ export function useCollection<T = any>(
   const [data, setData] = useState<StateDataType>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [error, setError] = useState<FirestoreError | Error | null>(null);
+  const [settledQuery, setSettledQuery] = useState<typeof memoizedTargetRefOrQuery | undefined>(undefined);
 
   useEffect(() => {
     if (!memoizedTargetRefOrQuery) {
       setData(null);
       setIsLoading(false);
       setError(null);
+      setSettledQuery(null);
       return;
     }
 
@@ -82,6 +84,7 @@ export function useCollection<T = any>(
         }
         setData(results);
         setError(null);
+        setSettledQuery(memoizedTargetRefOrQuery);
         setIsLoading(false);
       },
       (error: FirestoreError) => {
@@ -98,6 +101,7 @@ export function useCollection<T = any>(
 
         setError(contextualError)
         setData(null)
+        setSettledQuery(memoizedTargetRefOrQuery)
         setIsLoading(false)
 
         // trigger global error propagation
@@ -110,5 +114,10 @@ export function useCollection<T = any>(
   if(memoizedTargetRefOrQuery && !memoizedTargetRefOrQuery.__memo) {
     throw new Error(memoizedTargetRefOrQuery + ' was not properly memoized using useMemoFirebase');
   }
-  return { data, isLoading, error };
+  const isPendingQuery = Boolean(memoizedTargetRefOrQuery && settledQuery !== memoizedTargetRefOrQuery);
+  return {
+    data: isPendingQuery ? null : data,
+    isLoading: isLoading || isPendingQuery,
+    error: isPendingQuery ? null : error,
+  };
 }

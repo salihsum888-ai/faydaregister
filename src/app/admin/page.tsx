@@ -45,6 +45,7 @@ import * as XLSX from 'xlsx';
 import { jsPDF } from 'jspdf';
 import autoTable from 'jspdf-autotable';
 import { useTranslation } from '@/i18n/language-provider';
+import { setMfaSessionVerified } from '@/lib/mfa-session';
 
 export default function AdminDashboard() {
   const { user } = useUser();
@@ -461,9 +462,8 @@ export default function AdminDashboard() {
                       twoFactorEnabled: next2FA,
                       updatedAt: new Date().toISOString(),
                     });
-                    if (!next2FA && typeof window !== 'undefined') {
-                      sessionStorage.setItem('fayda_mfa_verified', 'true');
-                      sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
+                    if (!next2FA) {
+                      setMfaSessionVerified(user.uid);
                     }
                     toast({
                       title: next2FA

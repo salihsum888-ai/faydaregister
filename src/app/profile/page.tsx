@@ -78,6 +78,7 @@ import {
 } from 'firebase/auth';
 import { setDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { logAuditAction } from '@/lib/audit';
+import { setMfaSessionVerified } from '@/lib/mfa-session';
 import {
   UserProfile,
   Registration,
@@ -413,10 +414,7 @@ export default function ProfilePage() {
       { merge: true }
     );
 
-    if (typeof window !== 'undefined') {
-      sessionStorage.setItem('fayda_mfa_verified', 'true');
-      sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
-    }
+    setMfaSessionVerified(user.uid);
 
     toast({
       title: nextEnabled
@@ -469,10 +467,7 @@ export default function ProfilePage() {
         { merge: true }
       );
 
-      if (typeof window !== 'undefined') {
-        sessionStorage.setItem('fayda_mfa_verified', 'true');
-        sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
-      }
+      setMfaSessionVerified(user.uid);
 
       setIsQrModalOpen(false);
       setOtpVerifyInput('');

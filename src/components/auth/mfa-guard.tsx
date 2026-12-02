@@ -9,6 +9,7 @@ import { VerificationAnimation } from '@/components/auth/verification-animation'
 import { SuspendedAccountScreen } from '@/components/auth/suspended-screen';
 import { useTranslation } from '@/i18n/language-provider';
 import { isOfficerCurrentlySuspended } from '@/lib/presence';
+import { clearMfaSession, isMfaSessionVerified, setMfaSessionVerified } from '@/lib/mfa-session';
 
 /**
  * MFA, Suspension & Role Guard Component
@@ -28,7 +29,7 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
     if (!db || !user?.uid) return null;
     return doc(db, 'users', user.uid);
   }, [db, user?.uid]);
-  const { data: profile, isLoading: isProfileLoading } = useDoc<UserProfile>(userProfileRef);
+  const { data: profile, isLoading: isProfileLoading, error: profileError } = useDoc<UserProfile>(userProfileRef);
 
   const isAdminRoute = pathname.startsWith('/admin');
   const isPublicPage = pathname === '/login' || pathname === '/';
@@ -50,8 +51,7 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
     if (isUserLoading) return;
 
     if (!user) {
-      sessionStorage.removeItem('fayda_mfa_verified');
-      sessionStorage.removeItem('fayda_mfa_verified_uid');
+      clearMfaSession();
       setIsVerified(false);
       if (!isPublicPage) {
         router.replace('/login');
@@ -59,25 +59,27 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
       return;
     }
 
-    // If user's Firestore profile was revoked/deleted, redirect to /login for clean sign-out
-    if (!isProfileLoading && !profile && !isPublicPage) {
-      sessionStorage.removeItem('fayda_mfa_verified');
-      sessionStorage.removeItem('fayda_mfa_verified_uid');
+    // If user's Firestore profile was confirmed deleted/revoked, redirect to /login for clean sign-out
+    if (!isProfileLoading && !profile && !profileError && !isPublicPage) {
+      clearMfaSession();
       router.replace('/login');
       setIsVerified(false);
       return;
     }
 
-    // Authenticated user check: bind MFA verification to the active user's UID
+    // Authenticated user check: bind MFA verification to the active user's UID across tabs
     const mfaDisabledByAdmin = !isProfileLoading && profile?.twoFactorEnabled === false;
-    if (mfaDisabledByAdmin) {
-      sessionStorage.setItem('fayda_mfa_verified', 'true');
-      sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
+    const needsMfaSetup = Boolean(
+      !isProfileLoading && profile && profile.twoFactorEnabled !== false && !profile.twoFactorSecret
+    );
+
+    if (needsMfaSetup) {
+      clearMfaSession();
+    } else if (mfaDisabledByAdmin) {
+      setMfaSessionVerified(user.uid);
     }
 
-    const mfaFlag = sessionStorage.getItem('fayda_mfa_verified') === 'true';
-    const mfaUid = sessionStorage.getItem('fayda_mfa_verified_uid');
-    const mfaSatisfied = mfaDisabledByAdmin || (mfaFlag && mfaUid === user.uid);
+    const mfaSatisfied = mfaDisabledByAdmin || (!needsMfaSetup && isMfaSessionVerified(user.uid));
 
     if (!mfaSatisfied && !isPublicPage && !isSuspendedNow) {
       if (!isProfileLoading) {
@@ -102,6 +104,7 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
     isUserLoading,
     isProfileLoading,
     profile,
+    profileError,
     pathname,
     isPublicPage,
     isAdminRoute,

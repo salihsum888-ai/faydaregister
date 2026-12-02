@@ -17,6 +17,7 @@ import {
 import { MaintenanceScreen } from './maintenance-screen';
 import { logAuditAction } from '@/lib/audit';
 import { useToast } from '@/hooks/use-toast';
+import { clearMfaSession } from '@/lib/mfa-session';
 
 export function MaintenanceGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
@@ -104,10 +105,7 @@ export function MaintenanceGate({ children }: { children: React.ReactNode }) {
         lastSeenAt: new Date().toISOString(),
       }).catch(() => {});
     }
-    if (typeof window !== 'undefined') {
-      sessionStorage.removeItem('fayda_mfa_verified');
-      sessionStorage.removeItem('fayda_mfa_verified_uid');
-    }
+    clearMfaSession();
     await signOut(auth);
     router.replace('/login');
   };

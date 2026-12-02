@@ -37,6 +37,7 @@ import { LanguageSwitcher } from '@/components/layout/language-switcher';
 import { isMaintenanceActiveNow, mergeBrandingConfig, resolveSafeLogoUrl } from '@/lib/branding';
 import { isOfficerCurrentlySuspended } from '@/lib/presence';
 import { SuspendedAccountScreen } from '@/components/auth/suspended-screen';
+import { clearMfaSession, isMfaSessionVerified, setMfaSessionVerified } from '@/lib/mfa-session';
 
 function GlassyAuthBackdrop({
   tone = 'default',
@@ -119,7 +120,7 @@ export default function LoginPage() {
     return doc(db, 'users', user.uid);
   }, [db, user]);
 
-  const { data: profile, isLoading: isProfileLoading } = useDoc<UserProfile>(userProfileRef);
+  const { data: profile, isLoading: isProfileLoading, error: profileError } = useDoc<UserProfile>(userProfileRef);
 
   const adminCheckQuery = useMemoFirebase(() => {
     if (!db) return null;
@@ -150,14 +151,8 @@ export default function LoginPage() {
   }, []);
 
   useEffect(() => {
-    if (typeof window !== 'undefined' && user?.uid) {
-      const verified = sessionStorage.getItem('fayda_mfa_verified') === 'true';
-      const verifiedUid = sessionStorage.getItem('fayda_mfa_verified_uid');
-      if (verified && verifiedUid === user.uid) {
-        setIsOtpVerified(true);
-      } else {
-        setIsOtpVerified(false);
-      }
+    if (user?.uid) {
+      setIsOtpVerified(isMfaSessionVerified(user.uid));
     } else {
       setIsOtpVerified(false);
     }
@@ -176,6 +171,7 @@ export default function LoginPage() {
   useEffect(() => {
     if (isUserLoading || isProfileLoading || !user) return;
     if (!profile) {
+      if (profileError) return;
       if (
         verificationPhase === 'none' &&
         mode !== 'register' &&
@@ -183,8 +179,7 @@ export default function LoginPage() {
         revokedSignOutRef.current !== user.uid
       ) {
         revokedSignOutRef.current = user.uid;
-        sessionStorage.removeItem('fayda_mfa_verified');
-        sessionStorage.removeItem('fayda_mfa_verified_uid');
+        clearMfaSession();
         toast({
           title: t('auth.toastVerificationFailedTitle'),
           description: t('auth.errUserNotFound'),
@@ -204,12 +199,9 @@ export default function LoginPage() {
     }
 
     const isMfaRequired = profile.twoFactorEnabled !== false;
-    const sessionVerified =
-      typeof window !== 'undefined' &&
-      sessionStorage.getItem('fayda_mfa_verified') === 'true' &&
-      sessionStorage.getItem('fayda_mfa_verified_uid') === user.uid;
+    const sessionVerified = isMfaSessionVerified(user.uid);
 
-    if (isMfaRequired && !isOtpVerified && !sessionVerified) {
+    if (isMfaRequired && (!isOtpVerified && !sessionVerified || !profile.twoFactorSecret)) {
       if (profile.twoFactorSecret) {
         if (mode !== 'otp') {
           setOtpCode('');
@@ -217,6 +209,7 @@ export default function LoginPage() {
           setMode('otp');
         }
       } else {
+        clearMfaSession();
         if (mode !== 'otp-setup') {
           setOtpCode('');
           setOtpStatus('idle');
@@ -230,9 +223,8 @@ export default function LoginPage() {
       return;
     }
 
-    if (typeof window !== 'undefined' && user?.uid) {
-      sessionStorage.setItem('fayda_mfa_verified', 'true');
-      sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
+    if (user?.uid) {
+      setMfaSessionVerified(user.uid);
     }
 
     if (profile.role === 'admin') {
@@ -240,7 +232,7 @@ export default function LoginPage() {
     } else {
       router.replace('/dashboard');
     }
-  }, [user, profile, isUserLoading, isProfileLoading, router, isOtpVerified, generatedSecret, mode, verificationPhase, otpStatus, isSubmitting, auth, toast, t]);
+  }, [user, profile, profileError, isUserLoading, isProfileLoading, router, isOtpVerified, generatedSecret, mode, verificationPhase, otpStatus, isSubmitting, auth, toast, t]);
 
   const handleLogout = async () => {
     if (phaseTimerRef.current) clearTimeout(phaseTimerRef.current);
@@ -252,10 +244,7 @@ export default function LoginPage() {
         lastSeenAt: new Date().toISOString(),
       }).catch(() => {});
     }
-    if (typeof window !== 'undefined') {
-      sessionStorage.removeItem('fayda_mfa_verified');
-      sessionStorage.removeItem('fayda_mfa_verified_uid');
-    }
+    clearMfaSession();
     await signOut(auth);
     setMode(adminsExist === false ? 'register' : 'login');
     setPassword('');
@@ -288,9 +277,8 @@ export default function LoginPage() {
 
         if (delta !== null) {
           setOtpStatus('success');
-          sessionStorage.setItem('fayda_mfa_verified', 'true');
           if (user?.uid) {
-            sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
+            setMfaSessionVerified(user.uid);
           }
           toast({
             title: t('auth.toastIdentityVerifiedTitle'),
@@ -356,8 +344,7 @@ export default function LoginPage() {
           }, { merge: true });
 
           setOtpStatus('success');
-          sessionStorage.setItem('fayda_mfa_verified', 'true');
-          sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
+          setMfaSessionVerified(user.uid);
           toast({
             title: t('auth.toastMfaActiveTitle'),
             description: t('auth.toastMfaActiveDesc'),

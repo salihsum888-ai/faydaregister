@@ -201,12 +201,7 @@ export default function WebSupportPage() {
 
   const handleResetWebCache = () => {
     if (typeof window !== 'undefined') {
-      // Preserve auth/MFA session keys while clearing any stale filter/UI keys
-      const mfaVerified = sessionStorage.getItem('fayda_mfa_verified');
-      const mfaUid = sessionStorage.getItem('fayda_mfa_verified_uid');
       sessionStorage.clear();
-      if (mfaVerified) sessionStorage.setItem('fayda_mfa_verified', mfaVerified);
-      if (mfaUid) sessionStorage.setItem('fayda_mfa_verified_uid', mfaUid);
     }
     void runDiagnostics();
     router.refresh();

@@ -73,6 +73,7 @@ import {
 
 import { getLogoInnerShapeClass, getLogoShapeClass, resolveSafeLogoUrl } from '@/lib/branding';
 import { useBranding } from '@/components/branding/branding-provider';
+import { clearMfaSession, setMfaSessionVerified } from '@/lib/mfa-session';
 
 export function Navbar() {
   const pathname = usePathname();
@@ -384,10 +385,7 @@ export function Navbar() {
           lastSeenAt: new Date().toISOString(),
         }).catch(() => {});
       }
-      if (typeof window !== 'undefined') {
-        sessionStorage.removeItem('fayda_mfa_verified');
-        sessionStorage.removeItem('fayda_mfa_verified_uid');
-      }
+      clearMfaSession();
       await signOut(auth);
       router.replace('/login');
     } finally {
@@ -764,9 +762,8 @@ export function Navbar() {
                         twoFactorEnabled: next2FA,
                         updatedAt: new Date().toISOString(),
                       });
-                      if (!next2FA && typeof window !== 'undefined') {
-                        sessionStorage.setItem('fayda_mfa_verified', 'true');
-                        sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
+                      if (!next2FA) {
+                        setMfaSessionVerified(user.uid);
                       }
                     }}
                     className="rounded-xl text-[13px] font-medium cursor-pointer py-2.5 px-3 focus:bg-white/70 dark:focus:bg-white/10 flex items-center justify-between"
