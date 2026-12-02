@@ -140,7 +140,7 @@ export function VerificationAnimation({
             step === 'success'
               ? 'bg-emerald-500/15 scale-125 animate-ping'
               : step === 'wrong'
-              ? 'bg-rose-500/20 scale-115 animate-pulse'
+              ? 'bg-rose-500/20 scale-[1.15] animate-pulse'
               : 'bg-primary/15 scale-105 animate-ping'
           }`}
           style={{ animationDuration: step === 'verifying' ? '1.2s' : '1.6s' }}

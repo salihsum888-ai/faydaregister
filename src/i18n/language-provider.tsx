@@ -92,6 +92,12 @@ const ROUTE_TITLE_KEYS: Record<string, keyof TranslationDictionary['pageTitles']
   '/historical': 'historical',
   '/reports': 'reports',
   '/leaderboard': 'leaderboard',
+  '/support': 'support',
+  '/admin/officers': 'adminOfficers',
+  '/admin/announcements': 'adminAnnouncements',
+  '/admin/audit-ledger': 'adminAuditLedger',
+  '/admin/reports-entry': 'adminReportsEntry',
+  '/admin/settings': 'adminSettings',
 };
 
 export function LanguageProvider({ children }: { children: React.ReactNode }) {

@@ -56,7 +56,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetTrigger } from '@/co
 import { useAuth, useUser, useDoc, useMemoFirebase, useFirestore, useCollection } from '@/firebase';
 import { updateDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { signOut } from 'firebase/auth';
-import { doc, collection, query, where } from 'firebase/firestore';
+import { doc, collection, query, where, updateDoc } from 'firebase/firestore';
 import { UserProfile, Notification, Conversation, Announcement } from '@/lib/types';
 import { useEffect, useState, useRef, useMemo } from 'react';
 import { useTheme } from 'next-themes';
@@ -86,6 +86,7 @@ export function Navbar() {
   const [isOnline, setIsOnline] = useState(true);
   const [isSheetOpen, setIsSheetOpen] = useState(false);
   const [isPublicMenuOpen, setIsPublicMenuOpen] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isNavVisible, setIsNavVisible] = useState(true);
   const [isGlobalRingtoneMuted, setIsGlobalRingtoneMuted] = useState(false);
   const lastScrollY = useRef(0);
@@ -128,7 +129,7 @@ export function Navbar() {
 
   // Real-Time Internet Presence Heartbeat & Last Seen Sync
   useEffect(() => {
-    if (!db || !user?.uid) return;
+    if (!db || !user?.uid || pathname === '/login' || profile?.isSuspended) return;
     const uid = user.uid;
     const userRef = doc(db, 'users', uid);
 
@@ -173,7 +174,7 @@ export function Navbar() {
       window.removeEventListener('beforeunload', markOffline);
       document.removeEventListener('visibilitychange', handleVisibility);
     };
-  }, [db, user?.uid]);
+  }, [db, user?.uid, pathname, profile?.isSuspended]);
 
   const unreadNotificationsQuery = useMemoFirebase(() => {
     if (!db || !user?.uid) return null;
@@ -373,16 +374,25 @@ export function Navbar() {
   const isSecondaryActive = SECONDARY_NAV.some((item) => pathname === item.href);
 
   const handleLogout = async () => {
-    if (db && user?.uid) {
-      updateDocumentNonBlocking(doc(db, 'users', user.uid), {
-        isOnline: false,
-        lastSeenAt: new Date().toISOString(),
-      });
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    setIsSheetOpen(false);
+    try {
+      if (db && user?.uid) {
+        await updateDoc(doc(db, 'users', user.uid), {
+          isOnline: false,
+          lastSeenAt: new Date().toISOString(),
+        }).catch(() => {});
+      }
+      if (typeof window !== 'undefined') {
+        sessionStorage.removeItem('fayda_mfa_verified');
+        sessionStorage.removeItem('fayda_mfa_verified_uid');
+      }
+      await signOut(auth);
+      router.replace('/login');
+    } finally {
+      setIsLoggingOut(false);
     }
-    sessionStorage.removeItem('fayda_mfa_verified');
-    sessionStorage.removeItem('fayda_mfa_verified_uid');
-    await signOut(auth);
-    router.push('/login');
   };
 
   const bureauName = branding.bureauName || 'FaydaTrack';
@@ -555,7 +565,7 @@ export function Navbar() {
                     <DropdownMenuContent
                       align="start"
                       sideOffset={8}
-                      className="w-64 p-1.5 rounded-2xl glass-dropdown"
+                      className="w-64 p-1.5 rounded-2xl glass-dropdown max-h-[75vh] overflow-y-auto"
                     >
                       <DropdownMenuLabel className="text-[10px] font-black uppercase tracking-[0.2em] text-slate-400 dark:text-slate-500 px-3 py-2">
                         {t('nav.operationalTerminals')}
@@ -746,10 +756,18 @@ export function Navbar() {
                       e.preventDefault();
                       if (!db || !user?.uid) return;
                       const next2FA = !(profile?.twoFactorEnabled !== false);
+                      if (next2FA && !profile?.twoFactorSecret) {
+                        router.push('/profile');
+                        return;
+                      }
                       updateDocumentNonBlocking(doc(db, 'users', user.uid), {
                         twoFactorEnabled: next2FA,
                         updatedAt: new Date().toISOString(),
                       });
+                      if (!next2FA && typeof window !== 'undefined') {
+                        sessionStorage.setItem('fayda_mfa_verified', 'true');
+                        sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
+                      }
                     }}
                     className="rounded-xl text-[13px] font-medium cursor-pointer py-2.5 px-3 focus:bg-white/70 dark:focus:bg-white/10 flex items-center justify-between"
                   >
@@ -788,6 +806,7 @@ export function Navbar() {
                   </DropdownMenuItem>
                   <DropdownMenuSeparator className="bg-slate-200/60 dark:bg-white/10" />
                   <DropdownMenuItem
+                    disabled={isLoggingOut}
                     className="text-rose-600 dark:text-rose-400 focus:text-rose-600 focus:bg-rose-500/10 rounded-xl text-[13px] font-semibold cursor-pointer py-2.5 px-3"
                     onClick={handleLogout}
                   >
@@ -1011,7 +1030,7 @@ export function Navbar() {
                     mobileDockStyle === 'clay-dock' ? (
                       <div className="flex flex-col items-center justify-center w-full h-full min-w-0">
                         <div className="relative -mt-7 p-1.5 rounded-2xl clay-tab-pill transition-all duration-300">
-                          <div className="h-11 w-13 px-3.5 clay-tab-active rounded-xl flex items-center justify-center text-primary">
+                          <div className="h-11 w-[52px] px-3.5 clay-tab-active rounded-xl flex items-center justify-center text-primary">
                             <item.icon className="h-6 w-6 transition-transform duration-300 scale-105" strokeWidth={2.4} />
                           </div>
                         </div>
@@ -1058,7 +1077,7 @@ export function Navbar() {
                     mobileDockStyle === 'clay-dock' ? (
                       <div className="flex flex-col items-center justify-center w-full h-full min-w-0">
                         <div className="relative -mt-7 p-1.5 rounded-2xl clay-tab-pill transition-all duration-300">
-                          <div className="h-11 w-13 px-3.5 clay-tab-active rounded-xl flex items-center justify-center text-primary">
+                          <div className="h-11 w-[52px] px-3.5 clay-tab-active rounded-xl flex items-center justify-center text-primary">
                             <MoreHorizontal className="h-6 w-6 transition-transform duration-300 scale-105" strokeWidth={2.4} />
                           </div>
                         </div>
@@ -1093,9 +1112,9 @@ export function Navbar() {
               </SheetTrigger>
               <SheetContent
                 side="bottom"
-                className="rounded-t-[32px] h-[72vh] glass-dropdown p-0 overflow-hidden"
+                className="rounded-t-[32px] h-[72vh] max-h-[85vh] glass-dropdown p-0 overflow-hidden flex flex-col"
               >
-                <SheetHeader className="p-6 border-b border-white/60 dark:border-white/10 bg-white/40 dark:bg-white/[0.03]">
+                <SheetHeader className="p-6 shrink-0 border-b border-white/60 dark:border-white/10 bg-white/40 dark:bg-white/[0.03]">
                   <div className="flex items-center justify-between gap-4">
                     <div className="flex items-center gap-4 min-w-0">
                       <Avatar className="h-12 w-12 rounded-2xl border border-white/80 dark:border-white/20 shadow-sm shrink-0">
@@ -1115,7 +1134,7 @@ export function Navbar() {
                     </div>
                   </div>
                 </SheetHeader>
-                <div className="p-4 grid grid-cols-2 gap-3 overflow-y-auto max-h-[calc(72vh-130px)]">
+                <div className="p-4 pb-8 grid grid-cols-2 gap-3 flex-1 min-h-0 overflow-y-auto content-start">
                   {SECONDARY_NAV.map((item) => {
                     const activeMobileItem = pathname === item.href;
                     return (
@@ -1150,8 +1169,10 @@ export function Navbar() {
                     );
                   })}
                   <button
+                    type="button"
+                    disabled={isLoggingOut}
                     onClick={handleLogout}
-                    className="col-span-2 flex items-center justify-center gap-3 p-4 mt-2 rounded-2xl bg-rose-500/90 hover:bg-rose-500 text-white font-black uppercase text-[10px] tracking-widest shadow-lg shadow-rose-500/25 transition-all active:scale-98"
+                    className="col-span-2 flex items-center justify-center gap-3 p-4 mt-2 rounded-2xl bg-rose-500/90 hover:bg-rose-500 disabled:opacity-60 text-white font-black uppercase text-[10px] tracking-widest shadow-lg shadow-rose-500/25 transition-all active:scale-[0.98]"
                   >
                     <LogOut className="h-4 w-4 shrink-0" />
                     <span className="truncate">{t('nav.terminateSession')}</span>

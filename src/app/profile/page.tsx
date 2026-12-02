@@ -855,7 +855,7 @@ export default function ProfilePage() {
                         <Camera className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/30 group-focus-within:text-primary transition-colors" />
                         <Input
                           {...field}
-                          placeholder="https://images.unsplash.com/..."
+                          placeholder="https://..."
                           className="pl-10 h-12 bg-background border-border rounded-xl"
                         />
                       </div>

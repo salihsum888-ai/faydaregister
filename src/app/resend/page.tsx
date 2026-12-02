@@ -169,14 +169,14 @@ function ResendFanContent() {
       setCopiedKey(key);
       setTimeout(() => setCopiedKey((prev) => (prev === key ? null : prev)), 1800);
       toast({
-        title: `${label} copied`,
+        title: t('resend.toastCopiedTitle', { label }),
         description: value,
       });
     } catch {
       toast({
         variant: 'destructive',
-        title: 'Copy failed',
-        description: 'Unable to copy to clipboard in this browser context.',
+        title: t('resend.toastCopyFailedTitle'),
+        description: t('resend.toastCopyFailedDesc'),
       });
     }
   };
@@ -184,9 +184,9 @@ function ResendFanContent() {
   const handleSelectApplicant = (reg: Registration, silentScroll = false) => {
     setActiveRid(reg.id);
     if (reg.phone) {
-      void copyValue(`phone-${reg.id}`, reg.phone, 'Phone number');
+      void copyValue(`phone-${reg.id}`, reg.phone, t('resend.phoneLabel'));
     } else {
-      void copyValue(`rid-${reg.id}`, reg.id, 'RID');
+      void copyValue(`rid-${reg.id}`, reg.id, t('resend.ridLabel'));
     }
 
     if (
@@ -232,8 +232,10 @@ function ResendFanContent() {
       `Resend FAN Terminal: Assisted ${activeRegistration.applicantName} (${activeRegistration.phone || 'No Phone'}) via id.et/help.`
     );
     toast({
-      title: 'Resend action logged',
-      description: `Recorded FAN resend assistance for ${activeRegistration.applicantName}.`,
+      title: t('resend.toastAssistLoggedTitle'),
+      description: t('resend.toastAssistLoggedDesc', {
+        name: activeRegistration.applicantName,
+      }),
     });
     setTimeout(() => setIsLoggingAssist(false), 400);
   };
@@ -268,10 +270,10 @@ function ResendFanContent() {
             </div>
             <div className="min-w-0">
               <h1 className="text-2xl sm:text-4xl font-black tracking-tight text-foreground font-headline uppercase leading-tight">
-                Resend FAN
+                {t('resend.pageTitle')}
               </h1>
               <p className="text-[11px] font-bold text-muted-foreground uppercase tracking-widest mt-1">
-                Official Fayda Help &amp; FAN Notification Resend Portal (id.et/help)
+                {t('resend.pageSubtitle')}
               </p>
             </div>
           </div>
@@ -282,7 +284,9 @@ function ResendFanContent() {
             type="button"
             variant="outline"
             size="sm"
-            onClick={() => copyValue('portal-url', RESEND_FAN_PORTAL_URL, 'Portal URL')}
+            onClick={() =>
+              copyValue('portal-url', RESEND_FAN_PORTAL_URL, t('resend.portalUrlLabel'))
+            }
             className="glass-subpanel h-9 px-3.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0"
           >
             {copiedKey === 'portal-url' ? (
@@ -290,7 +294,7 @@ function ResendFanContent() {
             ) : (
               <Copy className="h-3.5 w-3.5 mr-1.5" />
             )}
-            Copy Link
+            {t('resend.copyLinkBtn')}
           </Button>
           <Button
             asChild
@@ -299,7 +303,7 @@ function ResendFanContent() {
           >
             <a href={RESEND_FAN_PORTAL_URL} target="_blank" rel="noopener noreferrer">
               <ExternalLink className="h-3.5 w-3.5 mr-1.5" />
-              Open Portal
+              {t('resend.openPortalBtn')}
             </a>
           </Button>
         </div>
@@ -316,7 +320,7 @@ function ResendFanContent() {
                   <div className="relative flex-1 min-w-0">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
                     <Input
-                      placeholder="Search applicant name, phone, or RID..."
+                      placeholder={t('resend.searchPlaceholder')}
                       className="pl-9 h-9 border-0 bg-transparent shadow-none focus-visible:ring-0 text-sm text-slate-700 dark:text-slate-200 placeholder:text-slate-400"
                       value={searchTerm}
                       onChange={(e) => setSearchTerm(e.target.value)}
@@ -391,7 +395,7 @@ function ResendFanContent() {
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
                       <TableHead>{t('statusCheck.colApplicant')}</TableHead>
-                      <TableHead>Phone / RID</TableHead>
+                      <TableHead>{t('resend.colPhoneRid')}</TableHead>
                       <TableHead>{t('statusCheck.colStatus')}</TableHead>
                       <TableHead className="text-right pr-4">{t('statusCheck.colAction')}</TableHead>
                     </TableRow>
@@ -425,7 +429,7 @@ function ResendFanContent() {
                           <TableRow
                             key={reg.id}
                             className={cn(
-                              'h-15 transition-colors',
+                              'h-[60px] transition-colors',
                               isSelected && 'bg-primary/[0.06] dark:bg-primary/15'
                             )}
                           >
@@ -447,9 +451,15 @@ function ResendFanContent() {
                                 {reg.phone && (
                                   <button
                                     type="button"
-                                    onClick={() => copyValue(`phone-${reg.id}`, reg.phone, 'Phone number')}
+                                    onClick={() =>
+                                      copyValue(
+                                        `phone-${reg.id}`,
+                                        reg.phone,
+                                        t('resend.phoneLabel')
+                                      )
+                                    }
                                     className="inline-flex items-center gap-1 text-[11px] font-mono tabular-nums text-foreground hover:text-primary transition-colors cursor-pointer w-fit"
-                                    title="Copy phone number"
+                                    title={t('resend.copyPhoneTooltip')}
                                   >
                                     <span>{reg.phone}</span>
                                     {copiedKey === `phone-${reg.id}` ? (
@@ -461,9 +471,11 @@ function ResendFanContent() {
                                 )}
                                 <button
                                   type="button"
-                                  onClick={() => copyValue(`rid-${reg.id}`, reg.id, 'RID')}
+                                  onClick={() =>
+                                    copyValue(`rid-${reg.id}`, reg.id, t('resend.ridLabel'))
+                                  }
                                   className="inline-flex items-center gap-1 text-[10px] font-mono tabular-nums text-muted-foreground hover:text-primary transition-colors cursor-pointer w-fit"
-                                  title="Copy full 29-digit RID"
+                                  title={t('resend.copyRidTooltip')}
                                 >
                                   <span>{reg.id.substring(0, 12)}...</span>
                                   {copiedKey === `rid-${reg.id}` ? (
@@ -492,7 +504,7 @@ function ResendFanContent() {
                                     : 'glass-subpanel text-primary hover:bg-primary hover:text-white'
                                 )}
                               >
-                                {isSelected ? 'Active' : 'Select'}
+                                {isSelected ? t('resend.activeBtn') : t('resend.selectBtn')}
                               </Button>
                             </TableCell>
                           </TableRow>
@@ -541,7 +553,7 @@ function ResendFanContent() {
                   </div>
                   <div className="min-w-0">
                     <CardTitle className="text-xs sm:text-sm font-black text-foreground uppercase tracking-[0.14em] truncate">
-                      Fayda Help &amp; Resend FAN Portal
+                      {t('resend.portalCardTitle')}
                     </CardTitle>
                     <p className="text-[11px] font-mono text-muted-foreground truncate">
                       {RESEND_FAN_PORTAL_URL}
@@ -578,7 +590,7 @@ function ResendFanContent() {
                     size="icon"
                     onClick={() => setIframeKey((k) => k + 1)}
                     className="glass-subpanel h-8 w-8 rounded-xl"
-                    title="Reload id.et/help portal"
+                    title={t('resend.reloadPortalTooltip')}
                   >
                     <RefreshCw className="h-3.5 w-3.5" />
                   </Button>
@@ -590,8 +602,8 @@ function ResendFanContent() {
                     className="glass-subpanel h-8 w-8 rounded-xl hidden xl:inline-flex"
                     title={
                       isGatewayExpanded
-                        ? 'Show applicant lookup split view'
-                        : 'Expand portal to full width'
+                        ? t('resend.showSplitViewTooltip')
+                        : t('resend.expandPortalTooltip')
                     }
                   >
                     {isGatewayExpanded ? (
@@ -627,7 +639,7 @@ function ResendFanContent() {
                       ) : (
                         <ClipboardCheck className="h-3 w-3 mr-1 text-primary" />
                       )}
-                      Log Assist
+                      {t('resend.logAssistBtn')}
                     </Button>
                   </div>
 
@@ -639,7 +651,7 @@ function ResendFanContent() {
                           copyValue(
                             `active-phone-${activeRegistration.id}`,
                             activeRegistration.phone,
-                            'Phone number'
+                            t('resend.phoneLabel')
                           )
                         }
                         className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-primary/10 hover:bg-primary/15 border border-primary/20 text-primary text-[11px] font-mono font-bold transition-colors cursor-pointer tabular-nums"
@@ -660,13 +672,13 @@ function ResendFanContent() {
                         copyValue(
                           `active-rid-${activeRegistration.id}`,
                           activeRegistration.id,
-                          'RID'
+                          t('resend.ridLabel')
                         )
                       }
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-muted/60 hover:bg-muted border border-border text-foreground text-[11px] font-mono font-semibold transition-colors cursor-pointer max-w-full tabular-nums"
                     >
                       <span className="truncate max-w-[200px] sm:max-w-none">
-                        RID: {activeRegistration.id}
+                        {t('resend.ridLabel')}: {activeRegistration.id}
                       </span>
                       {copiedKey === `active-rid-${activeRegistration.id}` ? (
                         <Check className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
@@ -680,23 +692,20 @@ function ResendFanContent() {
                 <div className="rounded-2xl glass-subpanel px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span className="flex items-center gap-2 font-medium">
                     <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" />
-                    <span>
-                      Select any applicant on the left to copy their Phone or RID into id.et/help,
-                      or use the embedded portal directly below.
-                    </span>
+                    <span>{t('resend.emptyHint')}</span>
                   </span>
                 </div>
               )}
             </CardHeader>
 
             <CardContent className="p-0 relative bg-muted/5">
-              <div className="w-full h-[780px] sm:h-[780px] relative overflow-hidden">
+              <div className="w-full h-[560px] sm:h-[680px] xl:h-[780px] relative overflow-hidden">
                 {/* Non-blocking background loader behind the iframe */}
                 <div className="absolute inset-0 flex items-center justify-center -z-10">
                   <div className="flex flex-col items-center gap-3 opacity-30">
                     <Loader2 className="h-10 w-10 text-muted-foreground animate-spin" />
                     <p className="text-[10px] font-black uppercase tracking-widest text-muted-foreground">
-                      Loading id.et/help...
+                      {t('resend.loadingPortal')}
                     </p>
                   </div>
                 </div>
@@ -704,7 +713,7 @@ function ResendFanContent() {
                   key={iframeKey}
                   src={RESEND_FAN_PORTAL_URL}
                   className="w-full h-full border-none bg-white dark:bg-slate-950"
-                  title="Resend FAN — Official Fayda Help Portal"
+                  title={t('resend.iframeTitle')}
                   loading="lazy"
                   allow="geolocation; clipboard-read; clipboard-write"
                 />

@@ -1,6 +1,7 @@
 'use client';
 
 import { useMemo, useState, useEffect } from 'react';
+import { useRouter } from 'next/navigation';
 import { useMemoFirebase, useCollection, useUser, useFirestore, useDoc } from '@/firebase';
 import { collection, query, limit, doc, orderBy } from 'firebase/firestore';
 import { updateDocumentNonBlocking } from '@/firebase/non-blocking-updates';
@@ -48,6 +49,7 @@ import { useTranslation } from '@/i18n/language-provider';
 export default function AdminDashboard() {
   const { user } = useUser();
   const db = useFirestore();
+  const router = useRouter();
   const { toast } = useToast();
   const { t, formatDate, formatNumber } = useTranslation();
   const [activeCardFilter, setActiveCardFilter] = useState<string | null>(null);
@@ -378,8 +380,8 @@ export default function AdminDashboard() {
           <div className="flex items-center gap-2">
             <span
               className={cn(
-                'h-2 w-2 rounded-full animate-pulse',
-                profile?.isDutyActive ? 'bg-green-500' : 'bg-muted-foreground/30'
+                'h-2 w-2 rounded-full',
+                profile?.isDutyActive ? 'bg-green-500 animate-pulse' : 'bg-muted-foreground/30'
               )}
             />
             <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-[0.2em]">
@@ -395,7 +397,7 @@ export default function AdminDashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-4 glass-card-surface p-3 rounded-2xl">
-          <div className="flex items-center gap-3 px-4 border-r border-white/60 dark:border-white/10">
+          <div className="flex items-center gap-3 px-4 sm:border-r border-white/60 dark:border-white/10">
             <div
               className={cn(
                 'p-2.5 rounded-xl transition-all backdrop-blur-md',
@@ -430,7 +432,7 @@ export default function AdminDashboard() {
             </div>
           </div>
 
-          <div className="flex items-center gap-3 px-4 border-r border-white/60 dark:border-white/10">
+          <div className="flex items-center gap-3 px-4 sm:border-r border-white/60 dark:border-white/10">
             <div
               className={cn(
                 'p-2.5 rounded-xl transition-all backdrop-blur-md',
@@ -451,10 +453,18 @@ export default function AdminDashboard() {
                   onClick={() => {
                     if (!db || !user) return;
                     const next2FA = !(profile?.twoFactorEnabled !== false);
+                    if (next2FA && !profile?.twoFactorSecret) {
+                      router.push('/profile');
+                      return;
+                    }
                     updateDocumentNonBlocking(doc(db, 'users', user.uid), {
                       twoFactorEnabled: next2FA,
                       updatedAt: new Date().toISOString(),
                     });
+                    if (!next2FA && typeof window !== 'undefined') {
+                      sessionStorage.setItem('fayda_mfa_verified', 'true');
+                      sessionStorage.setItem('fayda_mfa_verified_uid', user.uid);
+                    }
                     toast({
                       title: next2FA
                         ? t.profilePage.toast2faEnabledTitle
@@ -486,7 +496,7 @@ export default function AdminDashboard() {
           </div>
 
           <div
-            className="flex items-center gap-3 px-4 border-r border-white/60 dark:border-white/10 group cursor-pointer"
+            className="flex items-center gap-3 px-4 sm:border-r border-white/60 dark:border-white/10 group cursor-pointer"
             onClick={handleRefresh}
           >
             <div className="p-2.5 bg-primary/15 border border-primary/20 backdrop-blur-md rounded-xl text-primary group-hover:rotate-180 transition-transform duration-500">

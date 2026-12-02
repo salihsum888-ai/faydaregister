@@ -1467,12 +1467,9 @@ export default function FullPerformancePage() {
       {/* Header with Time Horizon, Institution Filter & Export Controls */}
       <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-6">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
-            <p className="text-[10px] font-black text-muted-foreground uppercase tracking-[0.3em]">
-              {t.intelMatrix.eyebrow.replace('{horizon}', horizonIntervals.label)}
-            </p>
-          </div>
+          <p className="text-[10px] font-black text-muted-foreground uppercase tracking-[0.3em]">
+            {t.intelMatrix.eyebrow.replace('{horizon}', horizonIntervals.label)}
+          </p>
           <h1 className="text-4xl font-black tracking-tight text-foreground font-headline uppercase leading-none">
             {t.intelMatrix.title}
           </h1>

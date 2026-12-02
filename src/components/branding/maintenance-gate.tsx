@@ -3,11 +3,11 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { doc, serverTimestamp } from 'firebase/firestore';
+import { doc, serverTimestamp, updateDoc } from 'firebase/firestore';
 import { signOut } from 'firebase/auth';
 import { Clock, Loader2, PowerOff, Settings, ShieldAlert } from 'lucide-react';
 import { useAuth, useDoc, useFirestore, useMemoFirebase, useUser } from '@/firebase';
-import { setDocumentNonBlocking, updateDocumentNonBlocking } from '@/firebase/non-blocking-updates';
+import { setDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { UserProfile } from '@/lib/types';
 import { useBranding } from './branding-provider';
 import {
@@ -99,15 +99,17 @@ export function MaintenanceGate({ children }: { children: React.ReactNode }) {
 
   const handleLockedSignOut = async () => {
     if (db && user?.uid) {
-      updateDocumentNonBlocking(doc(db, 'users', user.uid), {
+      await updateDoc(doc(db, 'users', user.uid), {
         isOnline: false,
         lastSeenAt: new Date().toISOString(),
-      });
+      }).catch(() => {});
     }
-    sessionStorage.removeItem('fayda_mfa_verified');
-    sessionStorage.removeItem('fayda_mfa_verified_uid');
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('fayda_mfa_verified');
+      sessionStorage.removeItem('fayda_mfa_verified_uid');
+    }
     await signOut(auth);
-    router.push('/login');
+    router.replace('/login');
   };
 
   if (!maintenanceActive) {

@@ -233,8 +233,8 @@ export default function AdminReportsEntryPage() {
           <p className="text-sm text-muted-foreground">{t.adminReportsEntry.subtitle}</p>
         </div>
         
-        <div className="flex items-center gap-4 bg-card p-3 rounded-2xl border shadow-sm">
-           <div className="flex items-center gap-3 px-4 border-r border-border">
+        <div className="flex flex-wrap items-center gap-4 bg-card p-3 rounded-2xl border shadow-sm">
+           <div className="flex items-center gap-3 px-4 sm:border-r border-border">
               <div className="p-2 bg-primary/10 rounded-xl"><Activity className="h-4 w-4 text-primary" /></div>
               <div className="flex flex-col">
                 <span className="text-[9px] font-black text-muted-foreground uppercase tracking-tighter">{t.adminReportsEntry.sessionIntakeLabel}</span>

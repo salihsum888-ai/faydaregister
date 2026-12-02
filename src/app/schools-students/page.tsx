@@ -1049,12 +1049,9 @@ export default function InstitutionsPage() {
       {/* Dynamic Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
-            <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-[0.2em]">
-              {t.institutionsPage.eyebrow}
-            </p>
-          </div>
+          <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-[0.2em]">
+            {t.institutionsPage.eyebrow}
+          </p>
           <h1 className="text-4xl font-black tracking-tight text-foreground font-headline flex items-center gap-3">
             {t.institutionsPage.title}
           </h1>
@@ -1868,7 +1865,7 @@ export default function InstitutionsPage() {
                   paginatedRecords.map((record) => {
                     const instName = getRecordInstitutionName(record);
                     return (
-                      <TableRow key={record.id} className="h-15 group">
+                      <TableRow key={record.id} className="h-[60px] group">
                         <TableCell className="pl-6">
                           <div className="flex flex-col">
                             <span className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">

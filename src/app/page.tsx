@@ -656,7 +656,7 @@ export default function LandingPage() {
                       ) : (
                         <div className="py-10 text-center space-y-2">
                           <p className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                            {t('fullRegistration.noRecordsFound')}
+                            {t('fullRegistration.zeroMatches')}
                           </p>
                           <Link
                             href={portalHref}

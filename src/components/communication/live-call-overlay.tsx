@@ -1477,7 +1477,7 @@ export function LiveCallOverlay({
             type="button"
             onClick={handleToggleMute}
             className={cn(
-              'h-13 rounded-2xl font-black text-[10px] sm:text-xs uppercase tracking-wider flex flex-col items-center justify-center gap-1',
+              'h-[52px] rounded-2xl font-black text-[10px] sm:text-xs uppercase tracking-wider flex flex-col items-center justify-center gap-1',
               isMuted
                 ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
                 : 'bg-white/10 hover:bg-white/20 text-white'
@@ -1491,7 +1491,7 @@ export function LiveCallOverlay({
             type="button"
             onClick={handleToggleCamera}
             className={cn(
-              'h-13 rounded-2xl font-black text-[10px] sm:text-xs uppercase tracking-wider flex flex-col items-center justify-center gap-1',
+              'h-[52px] rounded-2xl font-black text-[10px] sm:text-xs uppercase tracking-wider flex flex-col items-center justify-center gap-1',
               isCameraOn
                 ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                 : 'bg-white/10 hover:bg-white/20 text-white'
@@ -1505,7 +1505,7 @@ export function LiveCallOverlay({
             type="button"
             variant="destructive"
             onClick={handleHangUp}
-            className="h-13 rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-black text-[10px] sm:text-xs uppercase tracking-wider flex flex-col items-center justify-center gap-1 shadow-xl shadow-rose-600/30"
+            className="h-[52px] rounded-2xl bg-rose-600 hover:bg-rose-700 text-white font-black text-[10px] sm:text-xs uppercase tracking-wider flex flex-col items-center justify-center gap-1 shadow-xl shadow-rose-600/30"
           >
             <PhoneOff className="h-4 w-4" />
             <span>{t.liveCall.cancelCallBtn}</span>

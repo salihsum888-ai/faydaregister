@@ -779,7 +779,7 @@ export default function PrintingPage() {
                 />
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <div className="inline-flex items-center gap-2 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-2xs">
+                <div className="inline-flex items-center gap-2 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-sm">
                   <Calendar className="h-3.5 w-3.5 text-slate-400" />
                   <span>
                     {periodFilter === 'current' ? format(new Date(), 'MMMM yyyy') : 'All Periods'}
@@ -795,7 +795,7 @@ export default function PrintingPage() {
                     setPeriodFilter('all');
                     setOriginFilter('ALL');
                   }}
-                  className="h-9 w-9 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 hover:text-slate-800 shadow-2xs"
+                  className="h-9 w-9 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 hover:text-slate-800 shadow-sm"
                   title="Reset filters"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -917,7 +917,7 @@ export default function PrintingPage() {
                               {!reg.isPrinted ? (
                                 <Button
                                   size="sm"
-                                  className="bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg h-8 px-2.5 shadow-2xs transition-all mr-1"
+                                  className="bg-blue-600 hover:bg-blue-700 text-white font-semibold text-xs rounded-lg h-8 px-2.5 shadow-sm transition-all mr-1"
                                   onClick={() => handleMarkPrinted(reg, true)}
                                 >
                                   <Printer className="mr-1 h-3.5 w-3.5" /> {t.printingPage.issueCardBtn}

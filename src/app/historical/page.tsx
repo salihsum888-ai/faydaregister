@@ -560,11 +560,11 @@ export default function HistoricalDataPage() {
             />
           </div>
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-2 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-2xs">
+            <div className="inline-flex items-center gap-2 h-9 px-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-sm">
               <span>{t.historicalPage.showRows.replace('{count}', String(itemsPerPage))}</span>
             </div>
             <Select value={yearFilter} onValueChange={(v) => { setYearFilter(v); setCurrentPage(1); }}>
-              <SelectTrigger className="w-auto min-w-[120px] h-9 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-2xs">
+              <SelectTrigger className="w-auto min-w-[120px] h-9 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-sm">
                 <div className="flex items-center gap-1.5">
                   <span className="text-slate-400">{t.historicalPage.yearFilterLabel}</span>
                   <SelectValue placeholder={t.common.all} />
@@ -582,7 +582,7 @@ export default function HistoricalDataPage() {
               variant="outline"
               size="icon"
               onClick={() => { setSearchTerm(''); setYearFilter('all'); setCurrentPage(1); }}
-              className="h-9 w-9 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 hover:text-slate-800 shadow-2xs"
+              className="h-9 w-9 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-500 hover:text-slate-800 shadow-sm"
               title={t.historicalPage.resetFiltersTitle}
             >
               <RotateCcw className="h-3.5 w-3.5" />

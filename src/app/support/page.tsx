@@ -50,6 +50,7 @@ const AFFECTED_PAGES = [
   'Full Performance / Intel Matrix',
   'Performance & Quality Audit',
   'Status Check (29-Digit RID)',
+  'Resend FAN',
   'Full Registration Registry',
   'Institutions & Students',
   'Daily Telecom Reports',
@@ -304,12 +305,9 @@ export default function WebSupportPage() {
       {/* Header */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
-            <p className="text-[10px] font-black text-muted-foreground uppercase tracking-[0.28em]">
-              {t.supportPage.badge}
-            </p>
-          </div>
+          <p className="text-[10px] font-black text-muted-foreground uppercase tracking-[0.28em]">
+            {t.supportPage.badge}
+          </p>
           <h1 className="text-3xl md:text-4xl font-black tracking-tight text-foreground font-headline uppercase leading-none flex items-center gap-3">
             <LifeBuoy className="h-8 w-8 text-primary shrink-0" />
             <span>

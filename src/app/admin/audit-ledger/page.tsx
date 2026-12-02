@@ -260,46 +260,27 @@ export default function AuditLedgerPage() {
           <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-foreground font-headline uppercase leading-none">{t.adminAuditLedger.title}</h1>
           <p className="text-sm text-muted-foreground">{t.adminAuditLedger.subtitle}</p>
         </div>
-        <div className="flex flex-col sm:flex-row items-center gap-4 w-full max-w-2xl">
-          <div className="flex items-center gap-2 w-full sm:w-auto">
-             <Button onClick={handleExportExcel} disabled={isExporting} variant="outline" className="flex-1 h-11 px-4 border-emerald-500/20 text-emerald-600 hover:bg-emerald-500/5 font-bold text-[10px] uppercase tracking-widest rounded-xl">
-                <FileSpreadsheet className="mr-1.5 h-4 w-4" /> XLS
-             </Button>
-             <Button onClick={handleExportPDF} disabled={isExporting} variant="outline" className="flex-1 h-11 px-4 border-rose-500/20 text-rose-600 hover:bg-rose-500/5 font-bold text-[10px] uppercase tracking-widest rounded-xl">
-                <FileText className="mr-1.5 h-4 w-4" /> PDF
-             </Button>
+        {selectedIds.size > 0 && (
+          <div className="flex items-center gap-2 animate-in zoom-in duration-300 w-full lg:w-auto">
+            <Button 
+              variant="outline" 
+              className="flex-1 lg:flex-none h-11 px-4 rounded-xl font-black text-[10px] uppercase tracking-widest border-border bg-card hover:bg-muted"
+              onClick={() => setSelectedIds(new Set())}
+            >
+              <X className="mr-2 h-4 w-4" /> {t.adminAuditLedger.clearBtn}
+            </Button>
+            <Button 
+              variant="destructive" 
+              className="flex-1 lg:flex-none h-11 px-6 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-xl shadow-destructive/10"
+              onClick={() => {
+                setPurgeConfirmationText('');
+                setIsPurgeDialogOpen(true);
+              }}
+            >
+              <Trash2 className="mr-2 h-4 w-4" /> {t.adminAuditLedger.purgeCountBtn.replace('{count}', String(selectedIds.size))}
+            </Button>
           </div>
-          <div className="relative flex-1 w-full">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground/30" />
-            <Input 
-              placeholder={t.adminAuditLedger.searchPlaceholder} 
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-              className="pl-10 h-11 border-border bg-card rounded-xl text-xs font-bold w-full"
-            />
-          </div>
-          {selectedIds.size > 0 && (
-            <div className="flex items-center gap-2 animate-in zoom-in duration-300 w-full sm:w-auto">
-               <Button 
-                variant="outline" 
-                className="flex-1 sm:flex-none h-11 px-4 rounded-xl font-black text-[10px] uppercase tracking-widest border-border bg-card hover:bg-muted"
-                onClick={() => setSelectedIds(new Set())}
-              >
-                <X className="mr-2 h-4 w-4" /> {t.adminAuditLedger.clearBtn}
-              </Button>
-              <Button 
-                variant="destructive" 
-                className="flex-1 sm:flex-none h-11 px-6 rounded-xl font-black text-[10px] uppercase tracking-widest shadow-xl shadow-destructive/10"
-                onClick={() => {
-                  setPurgeConfirmationText('');
-                  setIsPurgeDialogOpen(true);
-                }}
-              >
-                <Trash2 className="mr-2 h-4 w-4" /> {t.adminAuditLedger.purgeCountBtn.replace('{count}', String(selectedIds.size))}
-              </Button>
-            </div>
-          )}
-        </div>
+        )}
       </div>
 
       <Card className="bg-white dark:bg-card rounded-2xl border border-slate-200/80 dark:border-slate-800 shadow-[0_8px_30px_rgba(15,23,42,0.04)] overflow-hidden">
@@ -316,10 +297,10 @@ export default function AuditLedgerPage() {
             />
           </div>
           <div className="flex items-center gap-2">
-            <Button onClick={handleExportExcel} disabled={isExporting} variant="outline" className="h-9 px-3.5 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-2xs">
+            <Button onClick={handleExportExcel} disabled={isExporting} variant="outline" className="h-9 px-3.5 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-sm">
               <FileSpreadsheet className="mr-1.5 h-3.5 w-3.5 text-emerald-600" /> {t.adminAuditLedger.exportXlsBtn}
             </Button>
-            <Button onClick={handleExportPDF} disabled={isExporting} variant="outline" className="h-9 px-3.5 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-2xs">
+            <Button onClick={handleExportPDF} disabled={isExporting} variant="outline" className="h-9 px-3.5 rounded-lg border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-medium text-slate-700 dark:text-slate-200 shadow-sm">
               <FileText className="mr-1.5 h-3.5 w-3.5 text-rose-600" /> {t.adminAuditLedger.exportPdfBtn}
             </Button>
           </div>

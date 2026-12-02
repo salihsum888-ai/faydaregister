@@ -737,7 +737,7 @@ function StatusCheckContent() {
                           <TableRow
                             key={reg.id}
                             className={cn(
-                              'h-15 group transition-colors',
+                              'h-[60px] group transition-colors',
                               (selectedIds.has(reg.id) || isCurrentlyVerifying) &&
                                 'bg-primary/[0.06] dark:bg-primary/15'
                             )}
@@ -963,7 +963,7 @@ function StatusCheckContent() {
                       <StatusBadge status={activeRegistration.status} />
                     </div>
 
-                    <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-background/80 border border-border shadow-2xs">
+                    <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-background/80 border border-border shadow-sm">
                       <span className="text-[10px] font-black text-muted-foreground uppercase tracking-wider mr-2">
                         {t('statusCheck.syncLabel')}
                       </span>
@@ -1021,7 +1021,7 @@ function StatusCheckContent() {
             </CardHeader>
 
             <CardContent className="p-0 relative bg-muted/5">
-              <div className="w-full h-[780px] sm:h-[760px] relative overflow-hidden">
+              <div className="w-full h-[560px] sm:h-[680px] xl:h-[760px] relative overflow-hidden">
                 <div className="absolute inset-0 flex items-center justify-center -z-10">
                   <div className="flex flex-col items-center gap-3 opacity-20">
                     <Loader2 className="h-10 w-10 text-muted-foreground animate-spin" />

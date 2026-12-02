@@ -4,10 +4,9 @@ import { useState } from 'react';
 import Image from 'next/image';
 import { useRouter } from 'next/navigation';
 import { signOut } from 'firebase/auth';
-import { doc } from 'firebase/firestore';
+import { doc, updateDoc } from 'firebase/firestore';
 import { Ban, Calendar, Clock, LogOut, Mail, Phone, ShieldAlert } from 'lucide-react';
 import { useAuth, useFirestore, useUser } from '@/firebase';
-import { updateDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { useBranding } from '@/components/branding/branding-provider';
 import { getLogoInnerShapeClass, getLogoShapeClass, resolveSafeLogoUrl } from '@/lib/branding';
 import { UserProfile } from '@/lib/types';
@@ -45,10 +44,10 @@ export function SuspendedAccountScreen({ profile, onSignedOut }: SuspendedAccoun
     setIsSigningOut(true);
     try {
       if (db && user?.uid) {
-        updateDocumentNonBlocking(doc(db, 'users', user.uid), {
+        await updateDoc(doc(db, 'users', user.uid), {
           isOnline: false,
           lastSeenAt: new Date().toISOString(),
-        });
+        }).catch(() => {});
       }
       if (typeof window !== 'undefined') {
         sessionStorage.removeItem('fayda_mfa_verified');

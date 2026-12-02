@@ -52,10 +52,10 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
     if (!user) {
       sessionStorage.removeItem('fayda_mfa_verified');
       sessionStorage.removeItem('fayda_mfa_verified_uid');
-      if (!isPublicPage) {
-        router.push('/login');
-      }
       setIsVerified(false);
+      if (!isPublicPage) {
+        router.replace('/login');
+      }
       return;
     }
 
@@ -77,12 +77,12 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
 
     const mfaFlag = sessionStorage.getItem('fayda_mfa_verified') === 'true';
     const mfaUid = sessionStorage.getItem('fayda_mfa_verified_uid');
-    const mfaSatisfied = mfaDisabledByAdmin || (mfaFlag && (!mfaUid || mfaUid === user.uid));
+    const mfaSatisfied = mfaDisabledByAdmin || (mfaFlag && mfaUid === user.uid);
 
     if (!mfaSatisfied && !isPublicPage && !isSuspendedNow) {
       if (!isProfileLoading) {
-        router.push('/login');
         setIsVerified(false);
+        router.replace('/login');
       }
       return;
     }
@@ -116,6 +116,7 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
 
   const isChecking =
     isUserLoading ||
+    !user ||
     (user && isVerified === null) ||
     (user && !isPublicPage && (isProfileLoading || !profile)) ||
     (user && isAdminRoute && (isProfileLoading || profile?.role !== 'admin'));

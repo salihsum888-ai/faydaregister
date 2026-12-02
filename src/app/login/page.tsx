@@ -4,7 +4,6 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Image from 'next/image';
 import { useAuth, useUser, useFirestore, useDoc, useMemoFirebase, useCollection } from '@/firebase';
-import { initiateEmailSignIn } from '@/firebase/non-blocking-login';
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -23,11 +22,10 @@ import {
   XCircle
 } from 'lucide-react';
 import { useToast } from '@/hooks/use-toast';
-import { createUserWithEmailAndPassword, signOut } from 'firebase/auth';
-import { doc, collection, query, limit, writeBatch } from 'firebase/firestore';
+import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut } from 'firebase/auth';
+import { doc, collection, query, limit, setDoc, updateDoc, writeBatch } from 'firebase/firestore';
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { UserProfile, SystemSettings } from '@/lib/types';
-import { setDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { cn } from '@/lib/utils';
 import * as OTPAuth from "otpauth";
 import { QRCodeSVG } from 'qrcode.react';
@@ -99,6 +97,9 @@ export default function LoginPage() {
   const [credentialOutcome, setCredentialOutcome] = useState<VerificationOutcome>('verifying');
   const [credentialError, setCredentialError] = useState<string>('');
   const revokedSignOutRef = useRef<string | null>(null);
+  const phaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const otpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const otpRedirectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   
   const auth = useAuth();
   const db = useFirestore();
@@ -141,16 +142,36 @@ export default function LoginPage() {
   }, [adminDocs, adminsExist, mode]);
 
   useEffect(() => {
+    return () => {
+      if (phaseTimerRef.current) clearTimeout(phaseTimerRef.current);
+      if (otpTimerRef.current) clearTimeout(otpTimerRef.current);
+      if (otpRedirectTimerRef.current) clearTimeout(otpRedirectTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
     if (typeof window !== 'undefined' && user?.uid) {
       const verified = sessionStorage.getItem('fayda_mfa_verified') === 'true';
       const verifiedUid = sessionStorage.getItem('fayda_mfa_verified_uid');
-      if (verified && (!verifiedUid || verifiedUid === user.uid)) {
+      if (verified && verifiedUid === user.uid) {
         setIsOtpVerified(true);
       } else {
         setIsOtpVerified(false);
       }
+    } else {
+      setIsOtpVerified(false);
     }
   }, [user?.uid]);
+
+  useEffect(() => {
+    if (!isUserLoading && !user && (mode === 'otp' || mode === 'otp-setup')) {
+      setMode(adminsExist === false ? 'register' : 'login');
+      setOtpCode('');
+      setOtpStatus('idle');
+      setIsOtpVerified(false);
+      setIsSubmitting(false);
+    }
+  }, [isUserLoading, user, mode, adminsExist]);
 
   useEffect(() => {
     if (isUserLoading || isProfileLoading || !user) return;
@@ -183,8 +204,12 @@ export default function LoginPage() {
     }
 
     const isMfaRequired = profile.twoFactorEnabled !== false;
+    const sessionVerified =
+      typeof window !== 'undefined' &&
+      sessionStorage.getItem('fayda_mfa_verified') === 'true' &&
+      sessionStorage.getItem('fayda_mfa_verified_uid') === user.uid;
 
-    if (isMfaRequired && !isOtpVerified) {
+    if (isMfaRequired && !isOtpVerified && !sessionVerified) {
       if (profile.twoFactorSecret) {
         if (mode !== 'otp') {
           setOtpCode('');
@@ -211,17 +236,34 @@ export default function LoginPage() {
     }
 
     if (profile.role === 'admin') {
-      router.push('/admin');
+      router.replace('/admin');
     } else {
-      router.push('/dashboard');
+      router.replace('/dashboard');
     }
   }, [user, profile, isUserLoading, isProfileLoading, router, isOtpVerified, generatedSecret, mode, verificationPhase, otpStatus, isSubmitting, auth, toast, t]);
 
   const handleLogout = async () => {
-    sessionStorage.removeItem('fayda_mfa_verified');
-    sessionStorage.removeItem('fayda_mfa_verified_uid');
+    if (phaseTimerRef.current) clearTimeout(phaseTimerRef.current);
+    if (otpTimerRef.current) clearTimeout(otpTimerRef.current);
+    if (otpRedirectTimerRef.current) clearTimeout(otpRedirectTimerRef.current);
+    if (db && user?.uid) {
+      await updateDoc(doc(db, 'users', user.uid), {
+        isOnline: false,
+        lastSeenAt: new Date().toISOString(),
+      }).catch(() => {});
+    }
+    if (typeof window !== 'undefined') {
+      sessionStorage.removeItem('fayda_mfa_verified');
+      sessionStorage.removeItem('fayda_mfa_verified_uid');
+    }
     await signOut(auth);
-    window.location.reload();
+    setMode(adminsExist === false ? 'register' : 'login');
+    setPassword('');
+    setOtpCode('');
+    setOtpStatus('idle');
+    setIsOtpVerified(false);
+    setGeneratedSecret('');
+    setIsSubmitting(false);
   };
 
   const executeOtpVerify = useCallback((codeToVerify: string) => {
@@ -232,7 +274,8 @@ export default function LoginPage() {
     setIsSubmitting(true);
     setOtpStatus('verifying');
 
-    setTimeout(() => {
+    if (otpTimerRef.current) clearTimeout(otpTimerRef.current);
+    otpTimerRef.current = setTimeout(() => {
       try {
         const totp = new OTPAuth.TOTP({
           secret: profile.twoFactorSecret,
@@ -253,9 +296,11 @@ export default function LoginPage() {
             title: t('auth.toastIdentityVerifiedTitle'),
             description: t('auth.toastIdentityVerifiedDesc'),
           });
-          setTimeout(() => {
+          if (otpRedirectTimerRef.current) clearTimeout(otpRedirectTimerRef.current);
+          otpRedirectTimerRef.current = setTimeout(() => {
             setIsOtpVerified(true);
             setOtpStatus('idle');
+            setIsSubmitting(false);
           }, 1450);
         } else {
           setOtpStatus('wrong');
@@ -291,7 +336,8 @@ export default function LoginPage() {
     setIsSubmitting(true);
     setOtpStatus('verifying');
 
-    setTimeout(async () => {
+    if (otpTimerRef.current) clearTimeout(otpTimerRef.current);
+    otpTimerRef.current = setTimeout(async () => {
       try {
         const totp = new OTPAuth.TOTP({
           secret: generatedSecret,
@@ -303,7 +349,7 @@ export default function LoginPage() {
         });
 
         if (delta !== null) {
-          await setDocumentNonBlocking(doc(db, 'users', user.uid), {
+          await setDoc(doc(db, 'users', user.uid), {
             twoFactorSecret: generatedSecret,
             twoFactorEnabled: true,
             updatedAt: new Date().toISOString(),
@@ -316,9 +362,11 @@ export default function LoginPage() {
             title: t('auth.toastMfaActiveTitle'),
             description: t('auth.toastMfaActiveDesc'),
           });
-          setTimeout(() => {
+          if (otpRedirectTimerRef.current) clearTimeout(otpRedirectTimerRef.current);
+          otpRedirectTimerRef.current = setTimeout(() => {
             setIsOtpVerified(true);
             setOtpStatus('idle');
+            setIsSubmitting(false);
           }, 1450);
         } else {
           setOtpStatus('wrong');
@@ -348,32 +396,43 @@ export default function LoginPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (phaseTimerRef.current) {
+      clearTimeout(phaseTimerRef.current);
+      phaseTimerRef.current = null;
+    }
+
+    const cleanEmail = email.trim();
+    const cleanFullName = fullName.trim();
+    if (!cleanEmail) return;
+
     setIsSubmitting(true);
     setCredentialError('');
     setCredentialOutcome('verifying');
     setVerificationPhase('credentials');
     
+    let createdAuthUser = false;
     try {
       if (mode === 'login') {
-        await initiateEmailSignIn(auth, email, password);
+        await signInWithEmailAndPassword(auth, cleanEmail, password);
         setCredentialOutcome('success');
-        setTimeout(() => {
+        phaseTimerRef.current = setTimeout(() => {
           setVerificationPhase('none');
           setIsSubmitting(false);
         }, 1150);
       } else if (mode === 'register') {
-        const userCredential = await createUserWithEmailAndPassword(auth, email, password);
+        const userCredential = await createUserWithEmailAndPassword(auth, cleanEmail, password);
+        createdAuthUser = true;
         const uid = userCredential.user.uid;
         const now = new Date().toISOString();
         
         const profileData = {
           id: uid,
-          fullName: fullName,
-          email: email,
+          fullName: cleanFullName,
+          email: cleanEmail,
           role: 'admin',
           region: 'Headquarters',
           cluster: 'Central',
-          profilePhoto: `https://api.dicebear.com/7.x/initials/svg?seed=${fullName}`,
+          profilePhoto: `https://api.dicebear.com/7.x/initials/svg?seed=${encodeURIComponent(cleanFullName || cleanEmail)}`,
           lastAnnouncementReadAt: now,
           lastMessageReadAt: now,
           updatedAt: now,
@@ -391,22 +450,31 @@ export default function LoginPage() {
           title: t('auth.toastAdminCreatedTitle'),
           description: t('auth.toastAdminCreatedDesc'),
         });
-        setTimeout(() => {
+        phaseTimerRef.current = setTimeout(() => {
           setVerificationPhase('none');
           setIsSubmitting(false);
         }, 1200);
       }
     } catch (error: any) {
+      if (createdAuthUser) {
+        await signOut(auth).catch(() => {});
+      }
       let errMsg = t('auth.errInvalidCredentials');
       if (error?.code === 'auth/user-not-found') {
         errMsg = t('auth.errUserNotFound');
+      } else if (error?.code === 'auth/too-many-requests') {
+        errMsg = 'Too many failed attempts. Please wait a moment and try again.';
+      } else if (error?.code === 'auth/network-request-failed') {
+        errMsg = 'Network error. Please check your internet connection and try again.';
+      } else if (error?.code === 'auth/user-disabled') {
+        errMsg = 'This account has been disabled by an administrator.';
       } else if (error?.message && mode === 'register') {
         errMsg = error.message;
       }
       setCredentialError(errMsg);
       setCredentialOutcome('wrong');
       setIsSubmitting(false);
-      setTimeout(() => {
+      phaseTimerRef.current = setTimeout(() => {
         setVerificationPhase('none');
       }, 1500);
     }
@@ -451,7 +519,13 @@ export default function LoginPage() {
                 userName={profile?.fullName || fullName || email}
                 userRole={resolvedRoleLabel}
                 durationMs={1150}
-                onRetry={() => setVerificationPhase('none')}
+                onRetry={() => {
+                  if (phaseTimerRef.current) {
+                    clearTimeout(phaseTimerRef.current);
+                    phaseTimerRef.current = null;
+                  }
+                  setVerificationPhase('none');
+                }}
               />
             </CardContent>
           </Card>
@@ -590,42 +664,53 @@ export default function LoginPage() {
                   userRole={resolvedRoleLabel}
                 />
 
-                <Button
-                  type="submit"
-                  disabled={
-                    isSubmitting ||
-                    otpCode.length !== 6 ||
-                    otpStatus === 'verifying' ||
-                    otpStatus === 'success'
-                  }
-                  className={cn(
-                    "relative overflow-hidden w-full h-14 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl transition-all duration-300 hover:-translate-y-0.5 active:translate-y-0",
-                    otpStatus === 'wrong'
-                      ? "bg-rose-600 hover:bg-rose-700 shadow-rose-600/25"
-                      : otpStatus === 'success'
-                      ? "bg-emerald-600 hover:bg-emerald-600 shadow-emerald-600/25"
-                      : "bg-primary hover:bg-primary/95 shadow-primary/25"
-                  )}
-                >
-                  {otpStatus === 'verifying' ? (
-                    <span className="flex items-center gap-2">
-                      <Loader2 className="h-5 w-5 animate-spin" />
-                      {t('auth.verifyingCode')}
-                    </span>
-                  ) : otpStatus === 'success' ? (
-                    <span className="flex items-center gap-2">
-                      <CheckCircle2 className="h-5 w-5" />
-                      {t('auth.verifiedRedirecting')}
-                    </span>
-                  ) : otpStatus === 'wrong' ? (
-                    <span className="flex items-center gap-2">
-                      <XCircle className="h-5 w-5" />
-                      {t('auth.wrongCodeTryAgain')}
-                    </span>
-                  ) : (
-                    t('auth.finalizeHandshake')
-                  )}
-                </Button>
+                <div className="space-y-2.5 pt-1">
+                  <Button
+                    type="submit"
+                    disabled={
+                      isSubmitting ||
+                      otpCode.length !== 6 ||
+                      otpStatus === 'verifying' ||
+                      otpStatus === 'success'
+                    }
+                    className={cn(
+                      "relative overflow-hidden w-full h-14 text-white font-black uppercase tracking-widest rounded-2xl shadow-xl transition-all duration-300 hover:-translate-y-0.5 active:translate-y-0",
+                      otpStatus === 'wrong'
+                        ? "bg-rose-600 hover:bg-rose-700 shadow-rose-600/25"
+                        : otpStatus === 'success'
+                        ? "bg-emerald-600 hover:bg-emerald-600 shadow-emerald-600/25"
+                        : "bg-primary hover:bg-primary/95 shadow-primary/25"
+                    )}
+                  >
+                    {otpStatus === 'verifying' ? (
+                      <span className="flex items-center gap-2">
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                        {t('auth.verifyingCode')}
+                      </span>
+                    ) : otpStatus === 'success' ? (
+                      <span className="flex items-center gap-2">
+                        <CheckCircle2 className="h-5 w-5" />
+                        {t('auth.verifiedRedirecting')}
+                      </span>
+                    ) : otpStatus === 'wrong' ? (
+                      <span className="flex items-center gap-2">
+                        <XCircle className="h-5 w-5" />
+                        {t('auth.wrongCodeTryAgain')}
+                      </span>
+                    ) : (
+                      t('auth.finalizeHandshake')
+                    )}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    onClick={handleLogout}
+                    disabled={otpStatus === 'verifying' || otpStatus === 'success'}
+                    className="w-full h-11 rounded-xl text-[10px] font-black uppercase tracking-widest text-muted-foreground hover:bg-white/50 dark:hover:bg-white/5"
+                  >
+                    {t('auth.abortSession')}
+                  </Button>
+                </div>
               </form>
             </CardContent>
           </Card>

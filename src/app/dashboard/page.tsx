@@ -406,8 +406,8 @@ export default function OfficerDashboard() {
           <div className="flex items-center gap-2">
             <span
               className={cn(
-                'h-2 w-2 rounded-full animate-pulse',
-                profile?.isDutyActive ? 'bg-green-500' : 'bg-muted-foreground/30'
+                'h-2 w-2 rounded-full',
+                profile?.isDutyActive ? 'bg-green-500 animate-pulse' : 'bg-muted-foreground/30'
               )}
             />
             <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-[0.2em]">
@@ -423,7 +423,7 @@ export default function OfficerDashboard() {
         </div>
 
         <div className="flex flex-wrap items-center gap-4 glass-card-surface p-3 rounded-2xl">
-          <div className="flex items-center gap-3 px-4 border-r border-white/60 dark:border-white/10">
+          <div className="flex items-center gap-3 px-4 sm:border-r border-white/60 dark:border-white/10">
             <div
               className={cn(
                 'p-2.5 rounded-xl transition-all backdrop-blur-md',
@@ -459,7 +459,7 @@ export default function OfficerDashboard() {
           </div>
 
           <div
-            className="flex items-center gap-3 px-4 border-r border-white/60 dark:border-white/10 group cursor-pointer"
+            className="flex items-center gap-3 px-4 sm:border-r border-white/60 dark:border-white/10 group cursor-pointer"
             onClick={handleRefresh}
           >
             <div className="p-2.5 bg-primary/15 border border-primary/20 backdrop-blur-md rounded-xl text-primary group-hover:rotate-180 transition-transform duration-500">

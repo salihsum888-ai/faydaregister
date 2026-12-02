@@ -763,12 +763,9 @@ export default function FullRegistrationPage() {
       {/* Top Header & Unified Ledger Mode Switcher */}
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-6">
         <div className="space-y-1.5">
-          <div className="flex items-center gap-2">
-            <span className="h-2 w-2 rounded-full bg-primary animate-pulse" />
-            <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-[0.2em]">
-              {t.fullRegistration.eyebrow}
-            </p>
-          </div>
+          <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-[0.2em]">
+            {t.fullRegistration.eyebrow}
+          </p>
           <h1 className="text-3xl sm:text-4xl font-black tracking-tight text-foreground font-headline uppercase">
             {t.fullRegistration.title}
           </h1>
