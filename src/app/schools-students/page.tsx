@@ -82,6 +82,7 @@ import {
 import { Registration, RegistrationStatus, DailyReport, UserProfile, SystemSettings } from '@/lib/types';
 import { StatusBadge } from '@/components/dashboard/status-badge';
 import { RegistrationFormModal } from '@/components/registrations/registration-form-modal';
+import { BulkSlipUploadModal } from '@/components/registrations/bulk-slip-upload-modal';
 import { TablePagination } from '@/components/ui/table-pagination';
 import { useToast } from '@/hooks/use-toast';
 import { logAuditAction } from '@/lib/audit';
@@ -1072,6 +1073,22 @@ export default function InstitutionsPage() {
                 {selectedInstitution !== 'ALL'
                   ? t.institutionsPage.registerAtBtn.replace('{name}', selectedInstitution)
                   : t.institutionsPage.registerUnderBtn}
+              </Button>
+            }
+          />
+
+          <BulkSlipUploadModal
+            defaultIsSchool={true}
+            defaultSchoolName={selectedInstitution !== 'ALL' ? selectedInstitution : ''}
+            existingSchools={existingInstitutionNames}
+            trigger={
+              <Button
+                type="button"
+                variant="outline"
+                className="glass-subpanel h-10 px-3.5 rounded-xl text-xs font-bold text-primary border-primary/30 hover:bg-primary/10"
+              >
+                <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                {t.registrationModal.bulkOpenBtn}
               </Button>
             }
           />

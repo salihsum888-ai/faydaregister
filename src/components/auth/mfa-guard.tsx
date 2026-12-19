@@ -3,10 +3,13 @@
 import { useEffect, useState } from 'react';
 import { useRouter, usePathname } from 'next/navigation';
 import { doc } from 'firebase/firestore';
-import { useUser, useFirestore, useDoc, useMemoFirebase } from '@/firebase';
+import { signOut } from 'firebase/auth';
+import { AlertCircle, LogOut, RefreshCcw } from 'lucide-react';
+import { useUser, useFirestore, useDoc, useMemoFirebase, useAuth } from '@/firebase';
 import { UserProfile } from '@/lib/types';
 import { VerificationAnimation } from '@/components/auth/verification-animation';
 import { SuspendedAccountScreen } from '@/components/auth/suspended-screen';
+import { Button } from '@/components/ui/button';
 import { useTranslation } from '@/i18n/language-provider';
 import { isOfficerCurrentlySuspended } from '@/lib/presence';
 import { clearMfaSession, isMfaSessionVerified, setMfaSessionVerified } from '@/lib/mfa-session';
@@ -18,6 +21,7 @@ import { clearMfaSession, isMfaSessionVerified, setMfaSessionVerified } from '@/
  */
 export function MfaGuard({ children }: { children: React.ReactNode }) {
   const { user, isUserLoading } = useUser();
+  const auth = useAuth();
   const db = useFirestore();
   const router = useRouter();
   const pathname = usePathname();
@@ -82,7 +86,7 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
     const mfaSatisfied = mfaDisabledByAdmin || (!needsMfaSetup && isMfaSessionVerified(user.uid));
 
     if (!mfaSatisfied && !isPublicPage && !isSuspendedNow) {
-      if (!isProfileLoading) {
+      if (!isProfileLoading && !profileError) {
         setIsVerified(false);
         router.replace('/login');
       }
@@ -90,7 +94,7 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
     }
 
     // Role-based access control for /admin/* routes
-    if (isAdminRoute && !isProfileLoading) {
+    if (isAdminRoute && !isProfileLoading && !profileError) {
       if (!profile || profile.role !== 'admin') {
         router.replace('/dashboard');
         setIsVerified(false);
@@ -115,6 +119,43 @@ export function MfaGuard({ children }: { children: React.ReactNode }) {
   // Real-time Account Suspension Gate (applies immediately across all protected routes)
   if (!isPublicPage && isSuspendedNow && profile) {
     return <SuspendedAccountScreen profile={profile} />;
+  }
+
+  // Graceful recovery screen when profile fetch fails (prevents infinite loading spinner offline)
+  if (!isPublicPage && user && !isProfileLoading && !profile && profileError) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background px-4">
+        <div className="w-full max-w-sm rounded-3xl border border-border bg-card p-6 text-center shadow-xl space-y-4">
+          <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-destructive/10 text-destructive">
+            <AlertCircle className="h-6 w-6" />
+          </div>
+          <div className="space-y-1.5">
+            <h2 className="text-base font-bold text-foreground">{t.sessionRecovery.title}</h2>
+            <p className="text-xs text-muted-foreground leading-relaxed">
+              {t.sessionRecovery.desc}
+            </p>
+          </div>
+          <div className="flex flex-col gap-2 pt-1">
+            <Button onClick={() => window.location.reload()} className="w-full h-10 font-bold gap-2">
+              <RefreshCcw className="h-4 w-4" />
+              {t.sessionRecovery.retryBtn}
+            </Button>
+            <Button
+              variant="outline"
+              onClick={async () => {
+                clearMfaSession();
+                if (auth) await signOut(auth).catch(() => undefined);
+                router.replace('/login');
+              }}
+              className="w-full h-10 font-semibold gap-2"
+            >
+              <LogOut className="h-4 w-4" />
+              {t.sessionRecovery.signOutBtn}
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   const isChecking =

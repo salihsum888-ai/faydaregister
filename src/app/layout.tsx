@@ -10,6 +10,7 @@ import { LanguageProvider } from '@/i18n/language-provider';
 import { BrandingProvider } from '@/components/branding/branding-provider';
 import { GlobalAnnouncementRibbon } from '@/components/branding/global-announcement-ribbon';
 import { MaintenanceGate } from '@/components/branding/maintenance-gate';
+import { FaydaAiAssistant } from '@/components/ai/fayda-ai-assistant';
 
 const INSTITUTIONAL_ICON = "/fayda-logo.png";
 
@@ -84,6 +85,7 @@ export default function RootLayout({
                     <main className="flex-1 w-full max-w-7xl mx-auto pt-6 sm:pt-8 pb-32 md:pb-12 px-4 sm:px-6 lg:px-8 min-w-0 relative z-0">
                       {children}
                     </main>
+                    <FaydaAiAssistant />
                   </MaintenanceGate>
                 </MfaGuard>
                 <Toaster />

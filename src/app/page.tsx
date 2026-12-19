@@ -220,9 +220,9 @@ export default function LandingPage() {
                   <input
                     type="text"
                     value={publicRid}
-                    onChange={(e) => setPublicRid(e.target.value)}
+                    onChange={(e) => setPublicRid(e.target.value.replace(/\D/g, '').slice(0, 29))}
                     placeholder={t('landing.ridPlaceholder')}
-                    maxLength={29}
+                    maxLength={48}
                     className="flex-1 min-w-0 bg-transparent text-[12px] sm:text-[13px] font-medium text-[#0B1238] dark:text-white placeholder:text-[#94A3B8] focus:outline-none"
                   />
 
@@ -692,9 +692,9 @@ export default function LandingPage() {
                           <input
                             type="text"
                             value={publicRid}
-                            onChange={(e) => setPublicRid(e.target.value)}
+                            onChange={(e) => setPublicRid(e.target.value.replace(/\D/g, '').slice(0, 29))}
                             placeholder={t('landing.ridPlaceholder')}
-                            maxLength={29}
+                            maxLength={48}
                             className="w-full h-11 pl-10 pr-4 rounded-xl bg-[#F4F5F8] dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-mono font-bold text-[#0B1238] dark:text-white placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#EC4899]/40"
                           />
                         </div>

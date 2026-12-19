@@ -68,6 +68,7 @@ import {
 } from '@/components/ui/select';
 import { Card, CardContent } from '@/components/ui/card';
 import { RegistrationFormModal } from './registration-form-modal';
+import { BulkSlipUploadModal } from './bulk-slip-upload-modal';
 import { useToast } from '@/hooks/use-toast';
 import { useFirestore, useUser, useDoc, useMemoFirebase } from '@/firebase';
 import { doc } from 'firebase/firestore';
@@ -953,6 +954,20 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
                 >
                   <FileText className="mr-1.5 h-4 w-4" /> {t.registrationsList.pdfBtn}
                 </Button>
+                <BulkSlipUploadModal
+                  existingSchools={existingInstitutionNames}
+                  defaultIsSchool={originFilter.startsWith('INST:') || originFilter === 'INSTITUTION_ONLY'}
+                  defaultSchoolName={originFilter.startsWith('INST:') ? originFilter.slice(5) : ''}
+                  trigger={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="flex-1 sm:flex-none border-primary/30 text-primary hover:bg-primary/10 font-black text-[10px] uppercase tracking-widest h-11 px-3.5 rounded-xl bg-background"
+                    >
+                      <ScanLine className="mr-1.5 h-4 w-4" /> {t.registrationModal.bulkOpenBtn}
+                    </Button>
+                  }
+                />
                 <RegistrationFormModal
                   mode="add"
                   existingSchools={existingInstitutionNames}

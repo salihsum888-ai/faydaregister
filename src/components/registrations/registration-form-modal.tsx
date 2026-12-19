@@ -39,6 +39,9 @@ import { setDocumentNonBlocking } from '@/firebase/non-blocking-updates';
 import { logAuditAction } from '@/lib/audit';
 import { cn } from '@/lib/utils';
 import { useTranslation } from '@/i18n/language-provider';
+import { FaydaSlipScanner } from '@/components/registrations/fayda-slip-scanner';
+import { BulkSlipUploadModal } from '@/components/registrations/bulk-slip-upload-modal';
+import { ExtractedFaydaSlip, formatSlipDetailsNote } from '@/lib/fayda-slip';
 
 function toDateInputValue(raw?: string): string {
   if (raw) {
@@ -68,6 +71,7 @@ export function RegistrationFormModal({
   existingSchools,
 }: RegistrationFormModalProps) {
   const [open, setOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
   const { toast } = useToast();
   const db = useFirestore();
   const { user } = useUser();
@@ -111,6 +115,18 @@ export function RegistrationFormModal({
           {
             message: t.registrationModal.valInstReq,
             path: ['schoolName'],
+          }
+        )
+        .refine(
+          (data) => {
+            if (data.status === 'Rejected') {
+              return Boolean(data.rejectionReason && data.rejectionReason.trim().length > 0);
+            }
+            return true;
+          },
+          {
+            message: t.registrationModal.selectReasonPlaceholder,
+            path: ['rejectionReason'],
           }
         ),
     [t, mode]
@@ -286,6 +302,41 @@ export function RegistrationFormModal({
     }
   }, [open, mode, profile?.fullName, form]);
 
+  const handleApplyExtractedSlip = (slip: ExtractedFaydaSlip) => {
+    if (slip.fullNameEnglish) {
+      form.setValue('applicantName', slip.fullNameEnglish, { shouldValidate: true, shouldDirty: true });
+    }
+    if (mode === 'add' && slip.registrationNumber) {
+      form.setValue('id', slip.registrationNumber, { shouldValidate: true, shouldDirty: true });
+    }
+    if (slip.registrationDate) {
+      form.setValue('submissionDate', slip.registrationDate, { shouldValidate: true, shouldDirty: true });
+    }
+    if (slip.phone) {
+      form.setValue('phone', slip.phone, { shouldValidate: true, shouldDirty: true });
+    }
+    if (slip.regOfficer) {
+      form.setValue('officer', slip.regOfficer, { shouldDirty: true });
+    }
+    if (slip.regCenter) {
+      form.setValue('location', slip.regCenter, { shouldValidate: true, shouldDirty: true });
+    }
+    const extraNote = formatSlipDetailsNote(slip);
+    if (extraNote) {
+      const existing = (form.getValues('remarks') || '').trim();
+      if (!existing) {
+        form.setValue('remarks', extraNote, { shouldDirty: true });
+      } else if (!existing.includes(extraNote)) {
+        form.setValue('remarks', `${existing}\n${extraNote}`, { shouldDirty: true });
+      }
+    }
+
+    toast({
+      title: t.registrationModal.scanToastAppliedTitle,
+      description: t.registrationModal.scanToastAppliedDesc,
+    });
+  };
+
   function onSubmit(values: FormValues) {
     if (!db || !user) {
       toast({
@@ -360,6 +411,7 @@ export function RegistrationFormModal({
   }
 
   return (
+    <>
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         {trigger || (
@@ -382,6 +434,23 @@ export function RegistrationFormModal({
         
         <Form {...form}>
           <form onSubmit={form.handleSubmit(onSubmit)} className="p-4 sm:p-6 space-y-4 sm:space-y-5">
+            {mode === 'add' && (
+              <div className="space-y-1.5">
+                <FaydaSlipScanner onExtracted={handleApplyExtractedSlip} />
+                <div className="flex justify-end px-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false);
+                      setBulkOpen(true);
+                    }}
+                    className="text-[11px] font-semibold text-primary hover:underline cursor-pointer"
+                  >
+                    {t.registrationModal.bulkSwitchLink}
+                  </button>
+                </div>
+              </div>
+            )}
             {/* Institution Registration Toggle + Institution Name Input with Suggestions */}
             <div className="rounded-2xl glass-subpanel p-4 space-y-4 border border-white/70 dark:border-white/10 transition-all duration-300">
               <FormField
@@ -529,7 +598,7 @@ export function RegistrationFormModal({
                           }
                         }}
                         className="h-11 bg-background border-border font-mono text-xs"
-                        maxLength={29}
+                        maxLength={48}
                         disabled={mode === 'edit'}
                       />
                     </FormControl>
@@ -684,5 +753,15 @@ export function RegistrationFormModal({
         </Form>
       </DialogContent>
     </Dialog>
+    {mode === 'add' && (
+      <BulkSlipUploadModal
+        open={bulkOpen}
+        onOpenChange={setBulkOpen}
+        defaultIsSchool={defaultIsSchool}
+        defaultSchoolName={defaultSchoolName}
+        existingSchools={existingSchools}
+      />
+    )}
+    </>
   );
 }
