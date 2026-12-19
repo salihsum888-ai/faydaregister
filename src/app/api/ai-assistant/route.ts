@@ -118,7 +118,11 @@ export async function POST(req: NextRequest) {
   const trimmedHistory = messages.slice(-12);
   const systemPrompt = buildSystemPrompt(locale, context);
 
-  const configuredModel = process.env.GROQ_CHAT_MODEL?.trim();
+  const rawConfiguredModel = process.env.GROQ_CHAT_MODEL?.trim() || '';
+  const configuredModel =
+    rawConfiguredModel && !rawConfiguredModel.startsWith('gsk_') && !/\s/.test(rawConfiguredModel)
+      ? rawConfiguredModel
+      : '';
   const modelsToTry = configuredModel
     ? [configuredModel, ...DEFAULT_CHAT_MODELS.filter((m) => m !== configuredModel)]
     : DEFAULT_CHAT_MODELS;

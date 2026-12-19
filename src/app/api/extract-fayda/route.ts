@@ -155,7 +155,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: validation.error }, { status: 400 });
   }
 
-  const configuredModel = process.env.GROQ_VISION_MODEL?.trim();
+  const rawConfiguredModel = process.env.GROQ_VISION_MODEL?.trim() || '';
+  const configuredModel =
+    rawConfiguredModel && !rawConfiguredModel.startsWith('gsk_') && !/\s/.test(rawConfiguredModel)
+      ? rawConfiguredModel
+      : '';
   const modelsToTry = configuredModel
     ? [configuredModel, ...DEFAULT_VISION_MODELS.filter((m) => m !== configuredModel)]
     : DEFAULT_VISION_MODELS;
