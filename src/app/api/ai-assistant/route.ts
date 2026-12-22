@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { verifyFirebaseIdToken } from '@/lib/server-auth';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 const LANGUAGE_NAMES: Record<'en' | 'am' | 'om' | 'so', string> = {
   en: 'English',
@@ -87,7 +88,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const groqApiKey = process.env.GROQ_API_KEY?.trim();
+  const groqApiKey = (process.env['GROQ_API_KEY'] || '').trim();
   if (!groqApiKey) {
     return NextResponse.json(
       {
@@ -118,7 +119,7 @@ export async function POST(req: NextRequest) {
   const trimmedHistory = messages.slice(-12);
   const systemPrompt = buildSystemPrompt(locale, context);
 
-  const rawConfiguredModel = process.env.GROQ_CHAT_MODEL?.trim() || '';
+  const rawConfiguredModel = (process.env['GROQ_CHAT_MODEL'] || '').trim();
   const configuredModel =
     rawConfiguredModel && !rawConfiguredModel.startsWith('gsk_') && !/\s/.test(rawConfiguredModel)
       ? rawConfiguredModel

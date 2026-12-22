@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
@@ -36,7 +36,8 @@ import {
   Check,
   Users,
   UserCheck,
-  User
+  User,
+  Wand2
 } from 'lucide-react';
 import { Switch } from '@/components/ui/switch';
 import {
@@ -49,9 +50,9 @@ import {
 } from '@/components/ui/table';
 import { useToast } from '@/hooks/use-toast';
 import { format } from 'date-fns';
-import { cn, safeFormatDate, safeTimeMs } from '@/lib/utils';
+import { cn, commitBatchOperations, safeTimeMs } from '@/lib/utils';
 import { useFirestore, useCollection, useMemoFirebase, useUser, useDoc } from '@/firebase';
-import { collection, query, where, serverTimestamp, doc } from 'firebase/firestore';
+import { collection, query, where, serverTimestamp, doc, limit } from 'firebase/firestore';
 import { 
   addDocumentNonBlocking, 
   setDocumentNonBlocking, 
@@ -59,6 +60,8 @@ import {
 } from '@/firebase/non-blocking-updates';
 import { DailyReport, Registration, UserProfile } from '@/lib/types';
 import { logAuditAction } from '@/lib/audit';
+import { DailyReportAutofillModal } from '@/components/registrations/daily-report-autofill-modal';
+import { analyzeDailyReportsFromRecords, type DateReportSyncRow } from '@/lib/daily-report-sync';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -126,33 +129,79 @@ export default function DailyRegistrationsPage() {
   // Deletion state
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
   const [reportToDelete, setReportToDelete] = useState<{id: string, date: string} | null>(null);
+  const [isAutofillOpen, setIsAutofillOpen] = useState(false);
+  const [autoAddingKey, setAutoAddingKey] = useState<string | null>(null);
+  const [scanScope, setScanScope] = useState<'all' | 'mine'>('all');
 
-  // Profile lookup for audit signatures
+  useEffect(() => {
+    const checkParam = () => {
+      if (typeof window === 'undefined') return;
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('autofill') === '1') {
+        setIsAutofillOpen(true);
+        params.delete('autofill');
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ''}`;
+        window.history.replaceState({}, '', nextUrl);
+      }
+    };
+    checkParam();
+    const handleOpenEvent = () => setIsAutofillOpen(true);
+    window.addEventListener('fayda:open-daily-autofill', handleOpenEvent);
+    return () => window.removeEventListener('fayda:open-daily-autofill', handleOpenEvent);
+  }, []);
+
+  // Profile lookup for audit signatures and admin scope
   const userProfileRef = useMemoFirebase(() => {
     if (!db || !user?.uid) return null;
     return doc(db, 'users', user.uid);
   }, [db, user?.uid]);
-  const { data: profile } = useDoc<UserProfile>(userProfileRef);
+  const { data: profile, isLoading: isProfileLoading } = useDoc<UserProfile>(userProfileRef);
+  const isAdmin = profile?.role === 'admin';
 
-  // Fetch only this officer's reports
+  // Fetch this officer's reports for the ledger table
   const reportsQuery = useMemoFirebase(() => {
     if (!db || !user) return null;
     return query(
       collection(db, 'daily_reports'),
-      where('officerId', '==', user.uid)
+      where('officerId', '==', user.uid),
+      limit(10000)
     );
   }, [db, user]);
 
   const { data: rawHistory, isLoading } = useCollection<DailyReport>(reportsQuery);
 
+  // Admins can scan all registrations across the bureau (or switch to only assigned records)
   const registrationsQuery = useMemoFirebase(() => {
-    if (!db || !user) return null;
+    if (!db || !user || isProfileLoading) return null;
+    if (isAdmin) {
+      return query(collection(db, 'registrations'), limit(10000));
+    }
     return query(
       collection(db, 'registrations'),
-      where('assignedReviewerId', '==', user.uid)
+      where('assignedReviewerId', '==', user.uid),
+      limit(10000)
     );
-  }, [db, user]);
+  }, [db, user, isProfileLoading, isAdmin]);
   const { data: rawRegistrations } = useCollection<Registration>(registrationsQuery);
+
+  const scopedRegistrationsForSync = useMemo(() => {
+    const all = rawRegistrations || [];
+    if (!isAdmin || scanScope === 'all') return all;
+    if (!user?.uid) return [];
+    return all.filter((r) => r.assignedReviewerId === user.uid);
+  }, [rawRegistrations, isAdmin, scanScope, user?.uid]);
+
+  // Admins checking all bureau records compare against all daily_reports to avoid duplicating officer entries
+  const allReportsQuery = useMemoFirebase(() => {
+    if (!db || !user || isProfileLoading || !isAdmin) return null;
+    return query(collection(db, 'daily_reports'), limit(10000));
+  }, [db, user, isProfileLoading, isAdmin]);
+  const { data: allBureauReports } = useCollection<DailyReport>(allReportsQuery);
+
+  const scopedReportsForSync = useMemo(() => {
+    if (isAdmin && scanScope === 'all') return allBureauReports || rawHistory || [];
+    return rawHistory || [];
+  }, [isAdmin, scanScope, allBureauReports, rawHistory]);
 
   const availableSchools = useMemo(() => {
     const names = new Set<string>();
@@ -281,30 +330,97 @@ export default function DailyRegistrationsPage() {
   const studentCount = Number(form.watch('studentCount')) || 0;
   const nonStudentCount = Number(form.watch('nonStudentCount')) || 0;
 
-  // Detect individual registrations logged on the selected date
-  const dateIndividualBreakdown = useMemo(() => {
-    if (!rawRegistrations || !selectedDate) return null;
-    const onDate = rawRegistrations.filter((r) => {
-      return safeFormatDate(r.submissionDate, 'yyyy-MM-dd', '') === selectedDate;
+  // Phone-checked sync analysis across scoped records vs existing daily reports
+  const syncOverview = useMemo(() => {
+    return analyzeDailyReportsFromRecords(scopedRegistrationsForSync, scopedReportsForSync, {
+      excludeSameDayDuplicates: true,
+      excludeRepeatPhones: false,
+      unknownCarrierTarget: 'ethio',
     });
-    if (onDate.length === 0) return null;
-    const schoolRegs = onDate.filter((r) =>
-      Boolean(
-        r.isInstitutionRegistration ||
-        r.isSchoolRegistration ||
-        (r.institutionName && r.institutionName.trim()) ||
-        (r.schoolName && r.schoolName.trim())
-      )
-    );
-    const nonSchoolRegs = onDate.length - schoolRegs.length;
-    const firstSchool = schoolRegs[0]?.institutionName || schoolRegs[0]?.schoolName || '';
+  }, [scopedRegistrationsForSync, scopedReportsForSync]);
+
+  const missingDateRows = useMemo(
+    () => syncOverview.rows.filter((r) => r.status === 'missing' && r.includedCount > 0),
+    [syncOverview.rows]
+  );
+
+  const handleQuickAutoAddRows = async (rowsToAdd: DateReportSyncRow[], key: string) => {
+    if (!db || !user || rowsToAdd.length === 0) return;
+    const actorName = profile?.fullName || user.displayName || user.email?.split('@')[0] || 'Official';
+    setAutoAddingKey(key);
+    try {
+      const ops: Array<(batch: import('firebase/firestore').WriteBatch) => void> = [];
+      let totalPeople = 0;
+      for (const row of rowsToAdd) {
+        const hasInst = row.institutionCount > 0 && row.primaryInstitution.trim().length > 0;
+        const students = hasInst ? Math.min(row.includedCount, row.institutionCount) : 0;
+        const nonStudents = Math.max(0, row.includedCount - students);
+        const newRef = doc(collection(db, 'daily_reports'));
+        const payload = {
+          date: row.date,
+          ethioCount: row.ethioCount,
+          safaricomCount: row.safaricomCount,
+          total: row.includedCount,
+          isSchoolRegistration: hasInst,
+          schoolName: hasInst ? row.primaryInstitution : '',
+          isInstitutionRegistration: hasInst,
+          institutionName: hasInst ? row.primaryInstitution : '',
+          studentCount: students,
+          nonStudentCount: nonStudents,
+          remarks: `Auto-added from ${row.includedCount} records (phone check: ${row.ethioCount} Ethio, ${row.safaricomCount} Safaricom)`,
+          officerId: user.uid,
+          timestamp: serverTimestamp(),
+        };
+        ops.push((batch) => batch.set(newRef, payload));
+        totalPeople += row.includedCount;
+      }
+
+      await commitBatchOperations(db, ops);
+      logAuditAction(
+        db,
+        user,
+        actorName,
+        'RECORD_CREATED',
+        'daily_report_quick_autoadd',
+        `Auto-added ${rowsToAdd.length} missing daily report(s) (${totalPeople} total people) from registration records.`
+      );
+      toast({
+        title: t.dailyReport.autofillSuccessTitle,
+        description: t.dailyReport.autofillSuccessDesc
+          .replace('{created}', formatNumber(rowsToAdd.length))
+          .replace('{updated}', formatNumber(0))
+          .replace('{total}', formatNumber(totalPeople)),
+      });
+    } catch {
+      toast({
+        variant: 'destructive',
+        title: t.dailyReport.toastSyncFailureTitle,
+        description: t.dailyReport.toastSyncFailureDesc,
+      });
+    } finally {
+      setAutoAddingKey(null);
+    }
+  };
+
+  // Detect individual registrations logged on the selected date with phone-prefix carrier breakdown
+  const dateIndividualBreakdown = useMemo(() => {
+    if (!selectedDate) return null;
+    const row = syncOverview.rows.find((r) => r.date === selectedDate);
+    if (!row || row.rawRecordCount === 0) return null;
     return {
-      total: onDate.length,
-      students: schoolRegs.length,
-      nonStudents: nonSchoolRegs,
-      schoolName: firstSchool,
+      total: row.includedCount,
+      ethio: row.ethioCount,
+      safaricom: row.safaricomCount,
+      unknownPhones: row.unknownPhoneCount,
+      repeatPhones: row.repeatPhoneCount,
+      sameDayDuplicates: row.sameDayDuplicateCount,
+      students: row.institutionCount,
+      nonStudents: row.individualCount,
+      schoolName: row.primaryInstitution,
+      alreadyReported: row.status !== 'missing',
+      existingTotal: row.existingTotal,
     };
-  }, [rawRegistrations, selectedDate]);
+  }, [syncOverview, selectedDate]);
 
   const filteredSchoolSuggestions = useMemo(() => {
     if (availableSchools.length === 0) return [];
@@ -638,17 +754,209 @@ export default function DailyRegistrationsPage() {
 
   return (
     <div className="space-y-8 animate-in fade-in duration-700 pb-20">
-      <div className="space-y-1">
-        <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
-          {t.dailyReport.eyebrow}
-        </p>
-        <h1 className="text-3xl font-bold tracking-tight text-foreground font-headline">
-          {t.dailyReport.title}
-        </h1>
-        <p className="text-sm text-muted-foreground">
-          {t.dailyReport.subtitle}
-        </p>
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+        <div className="space-y-1">
+          <p className="text-[10px] font-bold text-muted-foreground uppercase tracking-widest">
+            {t.dailyReport.eyebrow}
+          </p>
+          <h1 className="text-3xl font-bold tracking-tight text-foreground font-headline">
+            {t.dailyReport.title}
+          </h1>
+          <p className="text-sm text-muted-foreground">
+            {t.dailyReport.subtitle}
+          </p>
+        </div>
+
+        <Button
+          type="button"
+          onClick={() => setIsAutofillOpen(true)}
+          className="h-11 px-4 rounded-xl bg-primary hover:bg-primary/90 text-primary-foreground font-bold text-xs shadow-sm w-full sm:w-fit shrink-0"
+        >
+          <Wand2 className="mr-2 h-4 w-4" />
+          <span>{t.dailyReport.autofillOpenBtn}</span>
+          {syncOverview.totalMissingDates > 0 && (
+            <span className="ml-2 inline-flex items-center justify-center rounded-md bg-white/20 px-1.5 py-0.5 text-[10px] font-black tabular-nums">
+              {formatNumber(syncOverview.totalMissingDates)}
+            </span>
+          )}
+        </Button>
       </div>
+
+      {/* Inline Missing Days Detector — immediately shows days in Registrations not yet in Daily Reports */}
+      {missingDateRows.length > 0 ? (
+        <Card className="rounded-[24px] border border-primary/25 bg-primary/[0.04] overflow-hidden">
+          <CardContent className="p-4 sm:p-5 space-y-4">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-primary">
+                    <Sparkles className="h-4 w-4 shrink-0" />
+                    {t.dailyReport.missingCardTitle.replace(
+                      '{count}',
+                      formatNumber(missingDateRows.length)
+                    )}
+                  </span>
+                  {isAdmin && (
+                    <div className="inline-flex rounded-lg border border-border bg-background p-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setScanScope('all')}
+                        className={cn(
+                          'px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer',
+                          scanScope === 'all'
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        {t.dailyReport.scopeAllRecords}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setScanScope('mine')}
+                        className={cn(
+                          'px-2 py-0.5 rounded text-[10px] font-bold transition-colors cursor-pointer',
+                          scanScope === 'mine'
+                            ? 'bg-primary text-primary-foreground'
+                            : 'text-muted-foreground hover:text-foreground'
+                        )}
+                      >
+                        {t.dailyReport.scopeMyRecords}
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {t.dailyReport.missingCardDesc.replace(
+                    '{scanned}',
+                    formatNumber(syncOverview.totalRecordsScanned)
+                  )}
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setIsAutofillOpen(true)}
+                  disabled={autoAddingKey !== null}
+                  className="h-9 px-3 rounded-xl text-xs font-semibold border-border bg-background"
+                >
+                  <Wand2 className="mr-1.5 h-3.5 w-3.5" />
+                  {t.dailyReport.reviewPhonesBtn}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => handleQuickAutoAddRows(missingDateRows, 'all')}
+                  disabled={autoAddingKey !== null}
+                  className="h-9 px-4 rounded-xl text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground"
+                >
+                  {autoAddingKey === 'all' ? (
+                    <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CalendarPlus className="mr-1.5 h-3.5 w-3.5" />
+                  )}
+                  {t.dailyReport.autoAddAllBtn.replace(
+                    '{count}',
+                    formatNumber(missingDateRows.length)
+                  )}
+                </Button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
+              {missingDateRows.slice(0, 6).map((row) => (
+                <div
+                  key={row.date}
+                  className="rounded-2xl border border-border bg-background/95 p-3.5 flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-xs font-bold text-foreground truncate">
+                        {formatDate(row.date, {
+                          weekday: 'long',
+                          day: '2-digit',
+                          month: 'short',
+                        })}
+                      </p>
+                      <span className="text-[10px] font-bold text-muted-foreground tabular-nums">
+                        {t.dailyReport.missingDayCount.replace(
+                          '{count}',
+                          formatNumber(row.includedCount)
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold tabular-nums">
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                        <Phone className="h-2.5 w-2.5" />
+                        {formatNumber(row.ethioCount)} Tele
+                      </span>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-orange-500/15 text-orange-700 dark:text-orange-300">
+                        <Smartphone className="h-2.5 w-2.5" />
+                        {formatNumber(row.safaricomCount)} Safaricom
+                      </span>
+                      {row.repeatPhoneCount > 0 && (
+                        <span className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                          {formatNumber(row.repeatPhoneCount)} repeat
+                        </span>
+                      )}
+                    </div>
+                  </div>
+
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => handleQuickAutoAddRows([row], row.date)}
+                    disabled={autoAddingKey !== null}
+                    className="h-8 px-3 rounded-lg text-[11px] font-bold bg-primary hover:bg-primary/90 text-primary-foreground shrink-0"
+                  >
+                    {autoAddingKey === row.date ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      t.dailyReport.autoAddOneBtn
+                    )}
+                  </Button>
+                </div>
+              ))}
+            </div>
+
+            {missingDateRows.length > 6 && (
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setIsAutofillOpen(true)}
+                  className="text-xs font-semibold text-primary hover:underline cursor-pointer"
+                >
+                  {t.dailyReport.viewMoreMissing.replace(
+                    '{count}',
+                    formatNumber(missingDateRows.length - 6)
+                  )}
+                </button>
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      ) : syncOverview.totalRecordsScanned > 0 ? (
+        <div className="rounded-2xl border border-emerald-500/25 bg-emerald-500/5 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            <span>
+              {t.dailyReport.allDatesSyncedNotice.replace(
+                '{count}',
+                formatNumber(syncOverview.totalRecordsScanned)
+              )}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setIsAutofillOpen(true)}
+            className="text-xs font-bold text-primary hover:underline cursor-pointer"
+          >
+            {t.dailyReport.reviewPhonesBtn}
+          </button>
+        </div>
+      ) : null}
 
       {/* Top Glassmorphic Summary Strip: Total vs. Institution vs. Non-Institution */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
@@ -763,29 +1071,37 @@ export default function DailyRegistrationsPage() {
                   {/* Smart Detection Banner if individual records exist for this date */}
                   {dateIndividualBreakdown && (
                     <div className="rounded-xl bg-primary/10 border border-primary/20 p-3 space-y-2 animate-in fade-in duration-300">
-                      <div className="flex items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
                         <span className="text-[10px] font-bold uppercase tracking-wider text-primary flex items-center gap-1.5">
-                          <Sparkles className="h-3.5 w-3.5" />
+                          <Sparkles className="h-3.5 w-3.5 shrink-0" />
                           {t.dailyReport.recordsFoundBannerTitle.replace('{date}', selectedDate)}
                         </span>
                         <button
                           type="button"
                           onClick={() => {
-                            if (dateIndividualBreakdown.students > 0) {
-                              form.setValue('isSchoolRegistration', true, { shouldValidate: true });
-                              if (dateIndividualBreakdown.schoolName) {
-                                form.setValue('schoolName', dateIndividualBreakdown.schoolName, { shouldValidate: true });
-                              }
-                              const baseTotal = dailyTotal > 0 ? dailyTotal : dateIndividualBreakdown.total;
-                              if (dailyTotal === 0) {
-                                form.setValue('ethioCount', dateIndividualBreakdown.total, { shouldValidate: true });
-                              }
-                              const syncedStudents = Math.min(baseTotal, dateIndividualBreakdown.students);
-                              form.setValue('studentCount', syncedStudents, { shouldValidate: true });
-                              form.setValue('nonStudentCount', Math.max(0, baseTotal - syncedStudents), { shouldValidate: true });
+                            form.setValue('ethioCount', dateIndividualBreakdown.ethio, { shouldValidate: true });
+                            form.setValue('safaricomCount', dateIndividualBreakdown.safaricom, { shouldValidate: true });
+                            const hasInst =
+                              dateIndividualBreakdown.students > 0 &&
+                              Boolean(dateIndividualBreakdown.schoolName);
+                            form.setValue('isSchoolRegistration', hasInst, { shouldValidate: true });
+                            if (hasInst) {
+                              form.setValue('schoolName', dateIndividualBreakdown.schoolName, { shouldValidate: true });
+                              form.setValue('studentCount', dateIndividualBreakdown.students, { shouldValidate: true });
+                              form.setValue('nonStudentCount', dateIndividualBreakdown.nonStudents, { shouldValidate: true });
+                            } else {
+                              form.setValue('schoolName', '');
+                              form.setValue('studentCount', 0);
+                              form.setValue('nonStudentCount', dateIndividualBreakdown.total);
+                            }
+                            if (!form.getValues('remarks')) {
+                              form.setValue(
+                                'remarks',
+                                `Auto-filled from ${dateIndividualBreakdown.total} records (phone check: ${dateIndividualBreakdown.ethio} Ethio, ${dateIndividualBreakdown.safaricom} Safaricom)`
+                              );
                             }
                           }}
-                          className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-primary text-white hover:bg-primary/90 transition-colors cursor-pointer"
+                          className="text-[10px] font-bold px-2.5 py-1 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors cursor-pointer"
                         >
                           {t.dailyReport.syncSplitBtn}
                         </button>
@@ -802,6 +1118,27 @@ export default function DailyRegistrationsPage() {
                           )
                           .replace('{nonStudents}', formatNumber(dateIndividualBreakdown.nonStudents))}
                       </p>
+                      <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold tabular-nums">
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+                          {formatNumber(dateIndividualBreakdown.ethio)} Ethio (09)
+                        </span>
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-orange-500/15 text-orange-700 dark:text-orange-300">
+                          {formatNumber(dateIndividualBreakdown.safaricom)} Safaricom (07)
+                        </span>
+                        {dateIndividualBreakdown.repeatPhones > 0 && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+                            {formatNumber(dateIndividualBreakdown.repeatPhones)} repeat phone
+                          </span>
+                        )}
+                        {dateIndividualBreakdown.alreadyReported && (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-muted text-muted-foreground">
+                            {t.dailyReport.autofillAlreadyOnDate.replace(
+                              '{existing}',
+                              formatNumber(dateIndividualBreakdown.existingTotal)
+                            )}
+                          </span>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -1435,6 +1772,14 @@ export default function DailyRegistrationsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      <DailyReportAutofillModal
+        open={isAutofillOpen}
+        onOpenChange={setIsAutofillOpen}
+        registrations={scopedRegistrationsForSync}
+        existingReports={scopedReportsForSync}
+        actorName={profile?.fullName || user?.displayName || user?.email?.split('@')[0] || 'Official'}
+      />
     </div>
   );
 }

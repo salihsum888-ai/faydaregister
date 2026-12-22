@@ -9,6 +9,7 @@ import {
 } from '@/lib/fayda-slip';
 
 export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
 
 const MAX_DATA_URL_BYTES = 4 * 1024 * 1024; // 4 MB decoded limit for Groq base64 vision inputs
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp']);
@@ -126,7 +127,7 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const groqApiKey = process.env.GROQ_API_KEY?.trim();
+  const groqApiKey = (process.env['GROQ_API_KEY'] || '').trim();
   if (!groqApiKey) {
     return NextResponse.json(
       {
@@ -155,7 +156,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: validation.error }, { status: 400 });
   }
 
-  const rawConfiguredModel = process.env.GROQ_VISION_MODEL?.trim() || '';
+  const rawConfiguredModel = (process.env['GROQ_VISION_MODEL'] || '').trim();
   const configuredModel =
     rawConfiguredModel && !rawConfiguredModel.startsWith('gsk_') && !/\s/.test(rawConfiguredModel)
       ? rawConfiguredModel
