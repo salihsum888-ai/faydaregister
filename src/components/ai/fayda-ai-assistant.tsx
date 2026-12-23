@@ -49,12 +49,14 @@ import { cn, safeParseDate } from '@/lib/utils';
 import { FaydaCompanionCharacter, CompanionMood } from '@/components/ai/fayda-companion-character';
 import {
   KOKORO_VOICES,
+  KOKORO_SPEED_OPTIONS,
   type KokoroStatus,
   type VoicePrefs,
   clearKokoroCache,
   cancelKokoroDownload,
   downloadKokoroModel,
   isKokoroLoaded,
+  preloadKokoroVoice,
   readVoicePrefs,
   saveVoicePrefs,
   speakWithBestVoice,
@@ -227,12 +229,14 @@ export function FaydaAiAssistant() {
   const [voicePrefs, setVoicePrefs] = useState<VoicePrefs>({
     voiceId: 'af_heart',
     autoSpeak: false,
+    speed: 1.05,
     kokoroDownloadedBefore: false,
   });
   const [kokoroStatus, setKokoroStatus] = useState<KokoroStatus>('idle');
   const [kokoroProgress, setKokoroProgress] = useState(0);
   const [kokoroFileLabel, setKokoroFileLabel] = useState('');
   const [kokoroError, setKokoroError] = useState<string | null>(null);
+  const [lastEngineUsed, setLastEngineUsed] = useState<'kokoro' | 'browser' | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
@@ -687,11 +691,15 @@ export function FaydaAiAssistant() {
   }, []);
 
   const speakMessage = useCallback(
-    (text: string, msgId?: string, opts?: { resumeVoice?: boolean }) => {
+    (text: string, msgId?: string, opts?: { resumeVoice?: boolean; voiceIdOverride?: string }) => {
       setSpeakingMsgId(msgId || null);
       void speakWithBestVoice(text, {
-        voiceId: voicePrefs.voiceId,
+        voiceId: opts?.voiceIdOverride || voicePrefs.voiceId,
+        speed: voicePrefs.speed,
         locale,
+        onEngineUsed: (engine) => {
+          setLastEngineUsed(engine);
+        },
         onStart: () => {
           setIsSpeaking(true);
           setIsSleepy(false);
@@ -711,7 +719,7 @@ export function FaydaAiAssistant() {
         },
       });
     },
-    [voicePrefs.voiceId, locale]
+    [voicePrefs.voiceId, voicePrefs.speed, locale]
   );
 
   const handleStopSpeaking = useCallback(() => {
@@ -731,11 +739,14 @@ export function FaydaAiAssistant() {
     setKokoroError(null);
     setKokoroProgress(3);
     try {
-      await downloadKokoroModel((pct, label) => {
-        if (kokoroCancelledRef.current) return;
-        setKokoroProgress(pct);
-        setKokoroFileLabel(label);
-      });
+      await downloadKokoroModel(
+        (pct, label) => {
+          if (kokoroCancelledRef.current) return;
+          setKokoroProgress(pct);
+          setKokoroFileLabel(label);
+        },
+        voicePrefs.voiceId
+      );
       if (kokoroCancelledRef.current) return;
       setKokoroStatus('ready');
       setKokoroProgress(100);
@@ -751,7 +762,13 @@ export function FaydaAiAssistant() {
       setKokoroStatus('error');
       setKokoroError(err instanceof Error ? err.message : t.aiAssistant.voiceDownloadError);
     }
-  }, [kokoroStatus, updateVoicePrefs, triggerTemporaryMood, t.aiAssistant.voiceDownloadError]);
+  }, [
+    kokoroStatus,
+    voicePrefs.voiceId,
+    updateVoicePrefs,
+    triggerTemporaryMood,
+    t.aiAssistant.voiceDownloadError,
+  ]);
 
   const handleCancelKokoro = useCallback(() => {
     kokoroCancelledRef.current = true;
@@ -2341,20 +2358,96 @@ export function FaydaAiAssistant() {
                 </div>
 
                 <div className="space-y-1.5">
-                  <label className="text-[11px] font-semibold text-muted-foreground block">
-                    {t.aiAssistant.voiceSelectLabel}
-                  </label>
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="text-[11px] font-semibold text-muted-foreground block">
+                      {t.aiAssistant.voiceSelectLabel}
+                    </label>
+                    <span className="text-[10px] font-medium text-muted-foreground">
+                      {KOKORO_VOICES.length} voices
+                    </span>
+                  </div>
                   <select
                     value={voicePrefs.voiceId}
-                    onChange={(e) => updateVoicePrefs({ voiceId: e.target.value })}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      updateVoicePrefs({ voiceId: nextId });
+                      if (kokoroStatus === 'ready') {
+                        preloadKokoroVoice(nextId);
+                      }
+                    }}
                     className="w-full h-9 rounded-xl border border-border bg-background px-3 text-xs font-semibold text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
-                    {KOKORO_VOICES.map((v) => (
-                      <option key={v.id} value={v.id}>
-                        {v.label} ({v.accent} · {v.gender})
-                      </option>
-                    ))}
+                    <optgroup label="US English · Female">
+                      {KOKORO_VOICES.filter((v) => v.accent === 'US' && v.gender === 'female').map(
+                        (v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label} (US · Female)
+                          </option>
+                        )
+                      )}
+                    </optgroup>
+                    <optgroup label="US English · Male">
+                      {KOKORO_VOICES.filter((v) => v.accent === 'US' && v.gender === 'male').map(
+                        (v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label} (US · Male)
+                          </option>
+                        )
+                      )}
+                    </optgroup>
+                    <optgroup label="UK English · Female">
+                      {KOKORO_VOICES.filter((v) => v.accent === 'UK' && v.gender === 'female').map(
+                        (v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label} (UK · Female)
+                          </option>
+                        )
+                      )}
+                    </optgroup>
+                    <optgroup label="UK English · Male">
+                      {KOKORO_VOICES.filter((v) => v.accent === 'UK' && v.gender === 'male').map(
+                        (v) => (
+                          <option key={v.id} value={v.id}>
+                            {v.label} (UK · Male)
+                          </option>
+                        )
+                      )}
+                    </optgroup>
                   </select>
+                  {lastEngineUsed && (
+                    <p className="text-[10px] text-muted-foreground">
+                      Last reply engine:{' '}
+                      <span className="font-semibold text-foreground">
+                        {lastEngineUsed === 'kokoro'
+                          ? 'Kokoro neural (streamed)'
+                          : 'Browser voice fallback'}
+                      </span>
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-muted-foreground">Speed</span>
+                  <div className="flex items-center gap-1">
+                    {KOKORO_SPEED_OPTIONS.map((opt) => {
+                      const active = Math.abs((voicePrefs.speed || 1.05) - opt.value) < 0.02;
+                      return (
+                        <button
+                          key={opt.value}
+                          type="button"
+                          onClick={() => updateVoicePrefs({ speed: opt.value })}
+                          className={cn(
+                            'h-7 px-2 rounded-lg border text-[11px] font-semibold tabular-nums transition-colors cursor-pointer',
+                            active
+                              ? 'border-accent bg-accent/15 text-foreground'
+                              : 'border-border bg-background text-muted-foreground hover:text-foreground'
+                          )}
+                        >
+                          {opt.label}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {kokoroStatus === 'downloading' && (

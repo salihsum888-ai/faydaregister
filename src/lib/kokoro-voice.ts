@@ -5,35 +5,82 @@ export type KokoroStatus = 'idle' | 'downloading' | 'ready' | 'error';
 export interface KokoroVoiceOption {
   id: string;
   label: string;
-  accent: string;
+  accent: 'US' | 'UK';
   gender: 'female' | 'male';
 }
 
+/**
+ * All 28 English voices included in kokoro-js@1.2.1 (onnx-community/Kokoro-82M-v1.0-ONNX).
+ * Voice embeddings are fetched on demand (~500 KB each) and cached by the browser.
+ */
 export const KOKORO_VOICES: KokoroVoiceOption[] = [
+  // US Female (11)
   { id: 'af_heart', label: 'Heart', accent: 'US', gender: 'female' },
   { id: 'af_bella', label: 'Bella', accent: 'US', gender: 'female' },
+  { id: 'af_nova', label: 'Nova', accent: 'US', gender: 'female' },
   { id: 'af_sky', label: 'Sky', accent: 'US', gender: 'female' },
-  { id: 'bf_emma', label: 'Emma', accent: 'UK', gender: 'female' },
+  { id: 'af_sarah', label: 'Sarah', accent: 'US', gender: 'female' },
+  { id: 'af_nicole', label: 'Nicole', accent: 'US', gender: 'female' },
+  { id: 'af_aoede', label: 'Aoede', accent: 'US', gender: 'female' },
+  { id: 'af_alloy', label: 'Alloy', accent: 'US', gender: 'female' },
+  { id: 'af_jessica', label: 'Jessica', accent: 'US', gender: 'female' },
+  { id: 'af_kore', label: 'Kore', accent: 'US', gender: 'female' },
+  { id: 'af_river', label: 'River', accent: 'US', gender: 'female' },
+  // US Male (9)
   { id: 'am_adam', label: 'Adam', accent: 'US', gender: 'male' },
   { id: 'am_michael', label: 'Michael', accent: 'US', gender: 'male' },
+  { id: 'am_echo', label: 'Echo', accent: 'US', gender: 'male' },
+  { id: 'am_eric', label: 'Eric', accent: 'US', gender: 'male' },
+  { id: 'am_fenrir', label: 'Fenrir', accent: 'US', gender: 'male' },
+  { id: 'am_liam', label: 'Liam', accent: 'US', gender: 'male' },
+  { id: 'am_onyx', label: 'Onyx', accent: 'US', gender: 'male' },
+  { id: 'am_puck', label: 'Puck', accent: 'US', gender: 'male' },
+  { id: 'am_santa', label: 'Santa', accent: 'US', gender: 'male' },
+  // UK Female (4)
+  { id: 'bf_emma', label: 'Emma', accent: 'UK', gender: 'female' },
+  { id: 'bf_alice', label: 'Alice', accent: 'UK', gender: 'female' },
+  { id: 'bf_isabella', label: 'Isabella', accent: 'UK', gender: 'female' },
+  { id: 'bf_lily', label: 'Lily', accent: 'UK', gender: 'female' },
+  // UK Male (4)
   { id: 'bm_george', label: 'George', accent: 'UK', gender: 'male' },
+  { id: 'bm_daniel', label: 'Daniel', accent: 'UK', gender: 'male' },
+  { id: 'bm_fable', label: 'Fable', accent: 'UK', gender: 'male' },
+  { id: 'bm_lewis', label: 'Lewis', accent: 'UK', gender: 'male' },
 ];
+
+export const KOKORO_SPEED_OPTIONS = [
+  { value: 0.95, label: '0.95x' },
+  { value: 1.05, label: '1.05x' },
+  { value: 1.15, label: '1.15x' },
+  { value: 1.25, label: '1.25x' },
+] as const;
 
 export interface VoicePrefs {
   voiceId: string;
   autoSpeak: boolean;
+  speed: number;
   kokoroDownloadedBefore: boolean;
 }
 
 const VOICE_PREFS_KEY = 'fayda-kokoro-voice-v1';
 const KOKORO_CDN_URL = 'https://cdn.jsdelivr.net/npm/kokoro-js@1/+esm';
 const KOKORO_MODEL_ID = 'onnx-community/Kokoro-82M-v1.0-ONNX';
+const MAX_AUDIO_CACHE_ENTRIES = 28;
+const MAX_FIRST_CHUNK_CHARS = 115;
+const MAX_CHUNK_CHARS = 180;
 
 const DEFAULT_VOICE_PREFS: VoicePrefs = {
   voiceId: 'af_heart',
   autoSpeak: false,
+  speed: 1.05,
   kokoroDownloadedBefore: false,
 };
+
+function clampSpeed(value: unknown): number {
+  const num = Number(value);
+  if (!Number.isFinite(num)) return DEFAULT_VOICE_PREFS.speed;
+  return Math.max(0.75, Math.min(1.5, num));
+}
 
 export function readVoicePrefs(): VoicePrefs {
   if (typeof window === 'undefined') return DEFAULT_VOICE_PREFS;
@@ -47,6 +94,7 @@ export function readVoicePrefs(): VoicePrefs {
     return {
       voiceId: validVoice,
       autoSpeak: typeof parsed.autoSpeak === 'boolean' ? parsed.autoSpeak : false,
+      speed: clampSpeed(parsed.speed),
       kokoroDownloadedBefore: Boolean(parsed.kokoroDownloadedBefore),
     };
   } catch {
@@ -65,15 +113,24 @@ export function saveVoicePrefs(prefs: VoicePrefs) {
 
 /**
  * Self-contained ES module Web Worker source so Kokoro-82M download, ONNX/WASM compilation,
- * and neural audio synthesis ALWAYS run off the browser's main UI thread.
+ * voice preloading, warm-up, and streaming sentence synthesis run off the main UI thread.
+ * Tracks latestSession so obsolete queued chunks are skipped instantly when interrupted.
  */
 const KOKORO_WORKER_SOURCE = `
 let tts = null;
 let loading = false;
+let latestSession = 0;
 
 self.addEventListener('message', async (event) => {
   const msg = event.data || {};
   const { type, id } = msg;
+
+  if (type === 'cancel-session') {
+    if (typeof msg.session === 'number' && msg.session > latestSession) {
+      latestSession = msg.session;
+    }
+    return;
+  }
 
   if (type === 'load') {
     if (tts) {
@@ -88,6 +145,23 @@ self.addEventListener('message', async (event) => {
       if (!mod || !mod.KokoroTTS || typeof mod.KokoroTTS.from_pretrained !== 'function') {
         throw new Error('Could not initialize Kokoro voice module.');
       }
+
+      // Enable multi-threaded WASM when the page is cross-origin isolated
+      try {
+        if (
+          self.crossOriginIsolated &&
+          mod.env &&
+          mod.env.backends &&
+          mod.env.backends.onnx &&
+          mod.env.backends.onnx.wasm
+        ) {
+          const threads = Math.min(4, Math.max(2, (self.navigator && self.navigator.hardwareConcurrency) || 2));
+          mod.env.backends.onnx.wasm.numThreads = threads;
+        }
+      } catch {
+        // Keep single-threaded default
+      }
+
       const fileProgress = new Map();
       tts = await mod.KokoroTTS.from_pretrained(${JSON.stringify(KOKORO_MODEL_ID)}, {
         dtype: 'q8',
@@ -112,11 +186,21 @@ self.addEventListener('message', async (event) => {
           const shortName = String(name).split('/').pop() || 'voice model';
           self.postMessage({
             type: 'progress',
-            pct: Math.min(99, Math.max(5, avg)),
+            pct: Math.min(97, Math.max(5, avg)),
             label: shortName,
           });
         },
       });
+
+      // Warm up ONNX graph with a tiny utterance so the first real reply responds quickly
+      try {
+        self.postMessage({ type: 'progress', pct: 98, label: 'Warming up voice...' });
+        const warmVoice = msg.voice || 'af_heart';
+        await tts.generate('Hi.', { voice: warmVoice, speed: 1.05 });
+      } catch {
+        // Warm-up failure should not block model readiness
+      }
+
       loading = false;
       self.postMessage({ type: 'progress', pct: 100, label: 'ready' });
       self.postMessage({ type: 'ready', id });
@@ -131,16 +215,39 @@ self.addEventListener('message', async (event) => {
     return;
   }
 
+  if (type === 'preload-voice') {
+    if (!tts || !msg.voice) return;
+    try {
+      if (typeof tts.get_voice_style === 'function') {
+        await tts.get_voice_style(msg.voice);
+      } else {
+        await tts.generate('Hi.', { voice: msg.voice, speed: 1.05 });
+      }
+      self.postMessage({ type: 'voice-preloaded', voice: msg.voice });
+    } catch {
+      // Ignore preload errors; actual generation will surface or fallback cleanly
+    }
+    return;
+  }
+
   if (type === 'generate') {
     if (!tts) {
       self.postMessage({ type: 'generate-error', id, error: 'Model not loaded.' });
       return;
     }
+    if (typeof msg.session === 'number' && msg.session < latestSession) {
+      self.postMessage({ type: 'generate-error', id, error: 'Superseded.' });
+      return;
+    }
     try {
       const output = await tts.generate(msg.text, {
         voice: msg.voice || 'af_heart',
-        speed: msg.speed || 1.02,
+        speed: msg.speed || 1.05,
       });
+      if (typeof msg.session === 'number' && msg.session < latestSession) {
+        self.postMessage({ type: 'generate-error', id, error: 'Superseded.' });
+        return;
+      }
       const blob = output.toBlob();
       const buffer = await blob.arrayBuffer();
       self.postMessage(
@@ -171,6 +278,7 @@ let loadPromise: Promise<void> | null = null;
 let loadProgressListener: ((pct: number, label: string) => void) | null = null;
 let requestCounter = 0;
 const pendingRequests = new Map<number, WorkerPendingRequest>();
+const audioCache = new Map<string, ArrayBuffer>();
 
 let activeAudioEl: HTMLAudioElement | null = null;
 let activeAudioUrl: string | null = null;
@@ -178,6 +286,24 @@ let speakSessionId = 0;
 
 export function isKokoroLoaded(): boolean {
   return workerReady && worker !== null;
+}
+
+function getCachedAudio(key: string): ArrayBuffer | null {
+  const hit = audioCache.get(key);
+  if (!hit) return null;
+  audioCache.delete(key);
+  audioCache.set(key, hit);
+  return hit;
+}
+
+function setCachedAudio(key: string, buffer: ArrayBuffer) {
+  if (buffer.byteLength > 2_500_000) return;
+  if (audioCache.has(key)) audioCache.delete(key);
+  audioCache.set(key, buffer);
+  if (audioCache.size > MAX_AUDIO_CACHE_ENTRIES) {
+    const oldestKey = audioCache.keys().next().value;
+    if (oldestKey) audioCache.delete(oldestKey);
+  }
 }
 
 function rejectAllPending(reason: string) {
@@ -319,6 +445,63 @@ export function cleanTextForSpeech(input: string, maxChars = 420): string {
 }
 
 /**
+ * Splits text into short natural chunks so Kokoro starts playing the first sentence fast
+ * while synthesizing subsequent sentences in the background.
+ */
+function splitTextForStreaming(text: string): string[] {
+  const rawSentences = text
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const chunks: string[] = [];
+  for (const sentence of rawSentences) {
+    const limit = chunks.length === 0 ? MAX_FIRST_CHUNK_CHARS : MAX_CHUNK_CHARS;
+    if (sentence.length <= limit) {
+      chunks.push(sentence);
+      continue;
+    }
+
+    const clauses = sentence
+      .split(/(?<=[,;:])\s+/)
+      .map((c) => c.trim())
+      .filter(Boolean);
+    let current = '';
+    for (const clause of clauses) {
+      const targetLimit = chunks.length === 0 && !current ? MAX_FIRST_CHUNK_CHARS : MAX_CHUNK_CHARS;
+      if (!current) {
+        current = clause;
+      } else if (`${current} ${clause}`.length <= targetLimit) {
+        current = `${current} ${clause}`;
+      } else {
+        chunks.push(current);
+        current = clause;
+      }
+    }
+    if (current) {
+      if (current.length <= MAX_CHUNK_CHARS) {
+        chunks.push(current);
+      } else {
+        const words = current.split(/\s+/);
+        let line = '';
+        for (const word of words) {
+          const cap = chunks.length === 0 ? MAX_FIRST_CHUNK_CHARS : MAX_CHUNK_CHARS;
+          if (`${line} ${word}`.trim().length <= cap) {
+            line = `${line} ${word}`.trim();
+          } else {
+            if (line) chunks.push(line);
+            line = word;
+          }
+        }
+        if (line) chunks.push(line);
+      }
+    }
+  }
+
+  return chunks.length > 0 ? chunks : [text];
+}
+
+/**
  * Checks whether the string contains Ge'ez (Amharic) script, which Kokoro-82M does not natively speak.
  */
 function hasNonLatinEthiopicScript(text: string): boolean {
@@ -326,11 +509,12 @@ function hasNonLatinEthiopicScript(text: string): boolean {
 }
 
 /**
- * Downloads and initializes Kokoro-82M (q8 ONNX) inside a background Web Worker
- * so the page never freezes while downloading or compiling WASM.
+ * Downloads and initializes Kokoro-82M (q8 ONNX, ~88 MB) inside a background Web Worker,
+ * warming up the selected voice immediately so replies start speaking faster.
  */
 export async function downloadKokoroModel(
-  onProgress?: (pct: number, label: string) => void
+  onProgress?: (pct: number, label: string) => void,
+  initialVoiceId = 'af_heart'
 ): Promise<void> {
   if (workerReady && worker) {
     onProgress?.(100, 'ready');
@@ -370,10 +554,22 @@ export async function downloadKokoroModel(
       timeoutId,
     });
 
-    instance.postMessage({ type: 'load', id });
+    instance.postMessage({ type: 'load', id, voice: initialVoiceId });
   });
 
   return loadPromise;
+}
+
+/**
+ * Fetches a Kokoro voice embedding in the background when the user switches voices in the dropdown.
+ */
+export function preloadKokoroVoice(voiceId: string) {
+  if (!workerReady || !worker || !voiceId) return;
+  try {
+    worker.postMessage({ type: 'preload-voice', voice: voiceId });
+  } catch {
+    // Ignore preload failures
+  }
 }
 
 export function cancelKokoroDownload() {
@@ -384,6 +580,13 @@ export function cancelKokoroDownload() {
 
 export function stopSpeaking() {
   speakSessionId += 1;
+  if (worker) {
+    try {
+      worker.postMessage({ type: 'cancel-session', session: speakSessionId });
+    } catch {
+      // Ignore
+    }
+  }
   if (activeAudioEl) {
     try {
       activeAudioEl.pause();
@@ -412,6 +615,7 @@ export function stopSpeaking() {
 
 export async function clearKokoroCache(): Promise<void> {
   stopSpeaking();
+  audioCache.clear();
   terminateWorker('Cleared voice cache.');
   if (typeof window !== 'undefined' && 'caches' in window) {
     const names = await window.caches.keys();
@@ -423,17 +627,28 @@ export async function clearKokoroCache(): Promise<void> {
   }
 }
 
-async function generateKokoroAudioBuffer(text: string, voiceId: string): Promise<ArrayBuffer> {
+async function generateKokoroChunk(
+  text: string,
+  voiceId: string,
+  speed: number,
+  session: number
+): Promise<ArrayBuffer> {
+  const safeVoice = voiceId || 'af_heart';
+  const safeSpeed = clampSpeed(speed);
+  const cacheKey = `${safeVoice}|${safeSpeed.toFixed(2)}|${text}`;
+  const cached = getCachedAudio(cacheKey);
+  if (cached) return cached;
+
   if (!workerReady || !worker) {
     throw new Error('Kokoro voice worker is not ready.');
   }
   const instance = worker;
-  return new Promise<ArrayBuffer>((resolve, reject) => {
+  const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
     const id = ++requestCounter;
     const timeoutId = setTimeout(() => {
       pendingRequests.delete(id);
       reject(new Error('Voice generation timed out.'));
-    }, 30_000);
+    }, 20_000);
 
     pendingRequests.set(id, {
       resolve: (val) => {
@@ -450,24 +665,121 @@ async function generateKokoroAudioBuffer(text: string, voiceId: string): Promise
     instance.postMessage({
       type: 'generate',
       id,
+      session,
       text,
-      voice: voiceId || 'af_heart',
-      speed: 1.02,
+      voice: safeVoice,
+      speed: safeSpeed,
     });
   });
+
+  setCachedAudio(cacheKey, buffer);
+  return buffer;
+}
+
+function playWavBuffer(buffer: ArrayBuffer, session: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    if (session !== speakSessionId) {
+      resolve();
+      return;
+    }
+    const blob = new Blob([buffer], { type: 'audio/wav' });
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    activeAudioEl = audio;
+    activeAudioUrl = url;
+
+    const cleanup = () => {
+      if (activeAudioEl === audio) activeAudioEl = null;
+      if (activeAudioUrl === url) activeAudioUrl = null;
+      try {
+        URL.revokeObjectURL(url);
+      } catch {
+        // Ignore
+      }
+      resolve();
+    };
+
+    audio.onended = cleanup;
+    audio.onerror = cleanup;
+    audio.play().catch(cleanup);
+  });
+}
+
+async function getBrowserVoices(): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
+  const immediate = window.speechSynthesis.getVoices();
+  if (immediate.length > 0) return immediate;
+
+  return new Promise<SpeechSynthesisVoice[]>((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.speechSynthesis.removeEventListener('voiceschanged', finish);
+      resolve(window.speechSynthesis.getVoices());
+    };
+    window.speechSynthesis.addEventListener('voiceschanged', finish);
+    setTimeout(finish, 180);
+  });
+}
+
+const FEMALE_VOICE_HINTS =
+  /female|zira|aria|jenny|samantha|victoria|karen|tessa|moira|sonia|libby|hazel|kate|serena|susan|eva|catherine|allison|ava|melina|sara|emma|bella|sky|heart|alloy|nova|nicole|aoede|alice|isabella|lily/i;
+const MALE_VOICE_HINTS =
+  /male|david|mark|guy|ryan|daniel|oliver|george|alex|fred|tom|aaron|nathan|arthur|gordon|lee|eric|adam|michael|echo|liam|onyx|puck|fable|lewis|fenrir/i;
+
+function pickBrowserVoice(
+  voices: SpeechSynthesisVoice[],
+  locale: SpeakOptions['locale'],
+  selectedVoiceId: string
+): SpeechSynthesisVoice | null {
+  if (voices.length === 0) return null;
+
+  if (locale === 'am') {
+    return (
+      voices.find((v) => v.lang.toLowerCase().startsWith('am')) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
+      voices[0]
+    );
+  }
+
+  const meta = KOKORO_VOICES.find((v) => v.id === selectedVoiceId);
+  const targetLangPrefix = meta?.accent === 'UK' ? 'en-gb' : 'en-us';
+  const wantFemale = meta ? meta.gender === 'female' : true;
+
+  const enVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('en'));
+  const pool = enVoices.length > 0 ? enVoices : voices;
+  const accentPool = pool.filter((v) => v.lang.toLowerCase().startsWith(targetLangPrefix));
+  const searchPool = accentPool.length > 0 ? accentPool : pool;
+
+  const genderHint = wantFemale ? FEMALE_VOICE_HINTS : MALE_VOICE_HINTS;
+  const otherHint = wantFemale ? MALE_VOICE_HINTS : FEMALE_VOICE_HINTS;
+
+  const genderMatches = searchPool.filter(
+    (v) => genderHint.test(v.name) && !(otherHint.test(v.name) && !wantFemale)
+  );
+  if (genderMatches.length > 0) {
+    const idx = Math.max(0, KOKORO_VOICES.findIndex((v) => v.id === selectedVoiceId));
+    return genderMatches[idx % genderMatches.length];
+  }
+
+  const fallbackAccent = accentPool.length > 0 ? accentPool : pool;
+  return fallbackAccent.find((v) => v.default) || fallbackAccent[0];
 }
 
 export interface SpeakOptions {
   voiceId: string;
   locale: 'en' | 'am' | 'om' | 'so';
+  speed?: number;
   onStart?: () => void;
   onEnd?: () => void;
   onEngineUsed?: (engine: 'kokoro' | 'browser') => void;
 }
 
 /**
- * Speaks text using the background-worker Kokoro neural voice when loaded (for Latin/English text),
- * or falls back instantaneously to browser Web Speech synthesis so the UI never blocks.
+ * Speaks text using sentence-streamed Kokoro neural synthesis off the main thread when loaded
+ * (for Latin/English replies), prefetching the next sentence while the current one plays.
+ * Falls back immediately to browser speech synthesis matching the chosen accent & gender.
  */
 export async function speakWithBestVoice(rawText: string, opts: SpeakOptions): Promise<void> {
   stopSpeaking();
@@ -478,28 +790,40 @@ export async function speakWithBestVoice(rawText: string, opts: SpeakOptions): P
     return;
   }
 
+  const speed = clampSpeed(opts.speed);
   const canUseKokoro =
-    workerReady && worker !== null && opts.locale === 'en' && !hasNonLatinEthiopicScript(text);
+    workerReady && worker !== null && !hasNonLatinEthiopicScript(text);
 
   if (canUseKokoro) {
+    const chunks = splitTextForStreaming(text);
+    let started = false;
     try {
-      const buffer = await generateKokoroAudioBuffer(text, opts.voiceId);
-      if (session !== speakSessionId) return;
+      let currentPromise = generateKokoroChunk(chunks[0], opts.voiceId, speed, session);
 
-      const blob = new Blob([buffer], { type: 'audio/wav' });
-      const url = URL.createObjectURL(blob);
-      const audio = new Audio(url);
-      activeAudioEl = audio;
-      activeAudioUrl = url;
+      for (let i = 0; i < chunks.length; i += 1) {
+        const buffer = await currentPromise;
+        if (session !== speakSessionId) return;
 
-      opts.onEngineUsed?.('kokoro');
-      opts.onStart?.();
+        const nextPromise =
+          i + 1 < chunks.length
+            ? generateKokoroChunk(chunks[i + 1], opts.voiceId, speed, session).catch(() => null)
+            : null;
 
-      await new Promise<void>((resolve) => {
-        audio.onended = () => resolve();
-        audio.onerror = () => resolve();
-        audio.play().catch(() => resolve());
-      });
+        if (!started) {
+          started = true;
+          opts.onEngineUsed?.('kokoro');
+          opts.onStart?.();
+        }
+
+        await playWavBuffer(buffer, session);
+        if (session !== speakSessionId) return;
+
+        if (nextPromise) {
+          const prefetched = await nextPromise;
+          if (!prefetched) break;
+          currentPromise = Promise.resolve(prefetched);
+        }
+      }
 
       if (session === speakSessionId) {
         stopSpeaking();
@@ -508,7 +832,11 @@ export async function speakWithBestVoice(rawText: string, opts: SpeakOptions): P
       return;
     } catch {
       if (session !== speakSessionId) return;
-      // Fall through cleanly to instant browser speech synthesis
+      if (started) {
+        stopSpeaking();
+        opts.onEnd?.();
+        return;
+      }
     }
   }
 
@@ -522,23 +850,16 @@ export async function speakWithBestVoice(rawText: string, opts: SpeakOptions): P
     await new Promise((resolve) => setTimeout(resolve, 60));
     if (session !== speakSessionId) return;
 
-    const utterance = new SpeechSynthesisUtterance(text);
-    const langMap: Record<SpeakOptions['locale'], string> = {
-      en: 'en-US',
-      am: 'am-ET',
-      om: 'om-ET',
-      so: 'so-SO',
-    };
-    const desiredLang = langMap[opts.locale] || 'en-US';
-    const voices = window.speechSynthesis.getVoices();
-    const matched =
-      voices.find((v) => v.lang.toLowerCase().startsWith(desiredLang.slice(0, 2).toLowerCase())) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith('en')) ||
-      voices.find((v) => v.default);
+    const voices = await getBrowserVoices();
+    if (session !== speakSessionId) return;
 
-    utterance.lang = matched ? matched.lang : 'en-US';
+    const utterance = new SpeechSynthesisUtterance(text);
+    const matched = pickBrowserVoice(voices, opts.locale, opts.voiceId);
+    const meta = KOKORO_VOICES.find((v) => v.id === opts.voiceId);
+
+    utterance.lang = matched ? matched.lang : meta?.accent === 'UK' ? 'en-GB' : 'en-US';
     if (matched) utterance.voice = matched;
-    utterance.rate = 1.02;
+    utterance.rate = speed;
 
     opts.onEngineUsed?.('browser');
     opts.onStart?.();
