@@ -14,6 +14,9 @@ export interface CommandStatsSnapshot {
 export type FaydiCommandAction =
   | { type: 'navigate'; href: string; openDailyAutofill?: boolean }
   | { type: 'open_daily_autofill' }
+  | { type: 'search'; href: '/full-registration' | '/resend'; query: string }
+  | { type: 'comm_call'; target: string; callType: 'voice' | 'video' }
+  | { type: 'comm_chat'; target: string }
   | { type: 'switch_tab'; tab: 'chat' | 'pulse' | 'guide' }
   | { type: 'set_mood'; mood: CompanionMood; durationMs?: number }
   | { type: 'set_follow'; enabled: boolean }
@@ -137,6 +140,52 @@ export function matchFaydiCommand(
       matched: true,
       reply: 'Okay, I stopped speaking.',
       action: { type: 'stop_speaking' },
+    };
+  }
+
+  // Friendly greetings & quick conversational checks (work instantly even without Groq AI key)
+  if (/^(hi|hello|hey|selam|salam|yo|good morning|good afternoon|good evening|hi there|hello there)$/i.test(text)) {
+    const summaryHint =
+      stats.total > 0
+        ? ` You have ${stats.total} registrations (${stats.pendingReview} pending review, ${stats.todayCount} today).`
+        : '';
+    return {
+      matched: true,
+      reply: `Hello! I'm Faydi and I'm listening.${summaryHint} Ask me for a status summary, say "auto-fill daily report", or tell me which page to open.`,
+      action: { type: 'set_mood', mood: 'wave', durationMs: 2200 },
+    };
+  }
+
+  if (/^(how are you|how r u|are you there|can you hear me|you listening|are you listening|testing|test)$/i.test(text)) {
+    return {
+      matched: true,
+      reply: 'Yes, I can hear you loud and clear! Tell me a task like "status summary", "open verification", "dark mode", or "auto-fill daily report".',
+      action: { type: 'set_mood', mood: 'happy', durationMs: 2000 },
+    };
+  }
+
+  if (/^(who are you|what is your name|what(?:'s| is) your name)$/i.test(text)) {
+    return {
+      matched: true,
+      reply: "I'm Faydi, your FaydaTrack assistant. I can navigate pages, check live stats, auto-fill daily reports, switch theme or language, and read replies aloud.",
+      action: { type: 'set_mood', mood: 'happy', durationMs: 2000 },
+    };
+  }
+
+  if (/^(help|what can you do|commands|voice commands|show commands)$/i.test(text)) {
+    return {
+      matched: true,
+      reply:
+        'Try saying: "search <name>", "search resend <id>", "call <colleague>", "video call <colleague>", "message <colleague>", "status summary", "auto-fill daily report", "open verification", "dark mode", or "clear chat".',
+      action: { type: 'set_mood', mood: 'wave', durationMs: 2000 },
+    };
+  }
+
+  if (/^(thanks|thank you|thank you very much|thx|great|awesome|nice|cool|ok|okay)$/i.test(text)) {
+    return {
+      matched: true,
+      reply: "You're welcome! Let me know if you need anything else.",
+      action: { type: 'set_mood', mood: 'happy', durationMs: 1800 },
     };
   }
 
@@ -304,6 +353,87 @@ export function matchFaydiCommand(
       matched: true,
       reply: `Here is your live summary: ${stats.total} total registrations, ${stats.processed} processed (${pct}%), ${stats.processing} processing, ${stats.pendingReview} pending review, ${stats.rejected} rejected, and ${stats.todayCount} added today.`,
     };
+  }
+
+  // Video call command (in Team Chat & Calls)
+  const videoCallMatch =
+    /^(?:video\s*call|face\s*call|start\s+video\s+call(?:\s+with)?)\s+(.+)$/i.exec(text);
+  if (videoCallMatch) {
+    const target = videoCallMatch[1].trim().replace(/^(with|to)\s+/i, '');
+    if (target) {
+      return {
+        matched: true,
+        reply: `Starting a video call with ${target}.`,
+        action: { type: 'comm_call', target, callType: 'video' },
+      };
+    }
+  }
+
+  // Voice call command (in Team Chat & Calls)
+  const voiceCallMatch =
+    /^(?:voice\s*call|audio\s*call|call|ring|dial|phone)\s+(.+)$/i.exec(text);
+  if (voiceCallMatch) {
+    const target = voiceCallMatch[1].trim().replace(/^(with|to)\s+/i, '');
+    if (target && !/^(the|a|an|my)\s+(dashboard|report|page|app)$/i.test(target)) {
+      return {
+        matched: true,
+        reply: `Calling ${target} in Team Calls.`,
+        action: { type: 'comm_call', target, callType: 'voice' },
+      };
+    }
+  }
+
+  // Direct message / chat command
+  const commChatMatch =
+    /^(?:message|text|dm|chat\s+with|send\s+(?:a\s+)?message\s+to)\s+(.+)$/i.exec(text);
+  if (commChatMatch) {
+    const target = commChatMatch[1].trim().replace(/^(with|to)\s+/i, '');
+    if (target && !/^(assistant|faydi|ai)$/i.test(target)) {
+      return {
+        matched: true,
+        reply: `Opening chat with ${target}.`,
+        action: { type: 'comm_chat', target },
+      };
+    }
+  }
+
+  // Resend FAN search command
+  const resendSearchMatch =
+    /^(?:search\s+resend(?:\s+fan)?|find\s+in\s+resend|look\s+up\s+resend)\s+(?:for\s+)?(.+)$/i.exec(
+      text
+    );
+  if (resendSearchMatch) {
+    const query = resendSearchMatch[1].trim();
+    if (query) {
+      return {
+        matched: true,
+        reply: `Searching Resend FAN for "${query}".`,
+        action: { type: 'search', href: '/resend', query },
+      };
+    }
+  }
+
+  // Registration records search command
+  const searchMatch =
+    /^(?:search(?:\s+(?:for|registrations?|records?))?|find(?:\s+(?:registration|record))?|look\s*up)\s+(?:for\s+)?(.+)$/i.exec(
+      text
+    );
+  if (searchMatch) {
+    const query = searchMatch[1].trim().replace(/\s+in\s+resend(?:\s+fan)?$/i, '');
+    if (query) {
+      const isResendTarget = /\bin\s+resend(?:\s+fan)?$/i.test(searchMatch[1]);
+      return {
+        matched: true,
+        reply: isResendTarget
+          ? `Searching Resend FAN for "${query}".`
+          : `Searching registrations for "${query}".`,
+        action: {
+          type: 'search',
+          href: isResendTarget ? '/resend' : '/full-registration',
+          query,
+        },
+      };
+    }
   }
 
   // Navigation commands (only trigger when framed as an action verb + short phrase)

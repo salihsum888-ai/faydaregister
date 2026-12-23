@@ -787,6 +787,44 @@ html[data-density="compact"] table th {
   animation: companion-zzz 2.4s ease-in-out infinite;
 }
 
+@keyframes companion-drop-glow {
+  0%, 100% { transform: scale(1); opacity: 0.72; }
+  50% { transform: scale(1.1); opacity: 1; }
+}
+
+@keyframes companion-slip-wobble {
+  0%, 100% { transform: translate3d(0, 0, 0) rotate(0deg) scale(1.06); }
+  25% { transform: translate3d(0, -5px, 0) rotate(-6deg) scale(1.1); }
+  75% { transform: translate3d(0, -5px, 0) rotate(6deg) scale(1.1); }
+}
+
+@keyframes companion-slip-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes companion-voice-ring {
+  0% { transform: scale(0.96); opacity: 0.85; }
+  70% { transform: scale(1.22); opacity: 0; }
+  100% { transform: scale(1.22); opacity: 0; }
+}
+
+.companion-drop-glow {
+  animation: companion-drop-glow 0.9s ease-in-out infinite;
+}
+
+.companion-slip-wobble {
+  animation: companion-slip-wobble 0.65s ease-in-out infinite;
+}
+
+.companion-slip-spin {
+  animation: companion-slip-spin 0.95s linear infinite;
+}
+
+.companion-voice-ring {
+  animation: companion-voice-ring 1.45s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .companion-anim-float,
   .companion-anim-hop,
@@ -799,7 +837,11 @@ html[data-density="compact"] table th {
   .companion-arm-idle-l,
   .companion-arm-idle-r,
   .companion-crest-pulse,
-  .companion-zzz {
+  .companion-zzz,
+  .companion-drop-glow,
+  .companion-slip-wobble,
+  .companion-slip-spin,
+  .companion-voice-ring {
     animation: none !important;
   }
 }

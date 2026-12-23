@@ -62,8 +62,9 @@ function ResendFanContent() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const urlRid = searchParams.get('id') || searchParams.get('rid') || '';
+  const urlSearch = searchParams.get('search') || searchParams.get('q') || '';
 
-  const [searchTerm, setSearchTerm] = useState(urlRid);
+  const [searchTerm, setSearchTerm] = useState(urlRid || urlSearch);
   const [statusFilter, setStatusFilter] = useState('all');
   const [institutionFilter, setInstitutionFilter] = useState('all');
   const [activeRid, setActiveRid] = useState(urlRid);
@@ -80,8 +81,23 @@ function ResendFanContent() {
     if (urlRid) {
       setActiveRid(urlRid);
       setSearchTerm(urlRid);
+    } else if (urlSearch) {
+      setSearchTerm(urlSearch);
     }
-  }, [urlRid]);
+  }, [urlRid, urlSearch]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onApplySearch = (event: Event) => {
+      const detail = (event as CustomEvent<{ query?: string }>).detail;
+      const query = (detail?.query || '').trim();
+      if (!query) return;
+      setSearchTerm(query);
+      setCurrentPage(1);
+    };
+    window.addEventListener('fayda:apply-search', onApplySearch);
+    return () => window.removeEventListener('fayda:apply-search', onApplySearch);
+  }, []);
 
   const userProfileRef = useMemoFirebase(() => {
     if (!db || !user?.uid) return null;

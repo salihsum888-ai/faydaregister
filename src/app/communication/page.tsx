@@ -186,6 +186,7 @@ export default function CommunicationPage() {
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const handledVoiceActionRef = useRef(false);
 
   const userProfileRef = useMemoFirebase(() => {
     if (!db || !user?.uid) return null;
@@ -1166,6 +1167,77 @@ export default function CommunicationPage() {
       description: t.communication.toastCallInitDesc.replace('{name}', getConvName(conv)),
     });
   };
+
+  // Resolve hands-free voice call/chat requests passed via query params (?call=&callType= / ?chat=)
+  useEffect(() => {
+    if (typeof window === 'undefined' || handledVoiceActionRef.current) return;
+    if (!user || !rawConversations || !allUsers) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const callTarget = (params.get('call') || '').trim();
+    const chatTarget = (params.get('chat') || '').trim();
+    if (!callTarget && !chatTarget) return;
+
+    const callType: 'voice' | 'video' =
+      params.get('callType') === 'video' ? 'video' : 'voice';
+
+    handledVoiceActionRef.current = true;
+    params.delete('call');
+    params.delete('callType');
+    params.delete('chat');
+    const nextQs = params.toString();
+    const nextUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash}`;
+    window.history.replaceState(null, '', nextUrl);
+
+    const queryLower = (callTarget || chatTarget).toLowerCase();
+
+    const matchedConv = conversations.find((conv) =>
+      getConvName(conv).toLowerCase().includes(queryLower)
+    );
+    if (matchedConv) {
+      setActiveConvId(matchedConv.id);
+      setSidebarTab('channels');
+      if (callTarget) {
+        handleStartCall(callType, matchedConv);
+      }
+      return;
+    }
+
+    const matchedUser = allUsers.find(
+      (u) =>
+        u.id !== user.uid &&
+        ((u.fullName || '').toLowerCase().includes(queryLower) ||
+          (u.email || '').toLowerCase().includes(queryLower))
+    );
+    if (matchedUser) {
+      const existingDm = rawConversations.find(
+        (c) => c.type === 'dm' && c.members.includes(user.uid) && c.members.includes(matchedUser.id)
+      );
+      if (existingDm) {
+        setActiveConvId(existingDm.id);
+        setSidebarTab('channels');
+        if (callTarget) {
+          handleStartCall(callType, existingDm);
+        }
+      } else {
+        void handleOpenDirectMessage(matchedUser.id).then(() => {
+          if (callTarget) {
+            toast({
+              title: `Opened chat with ${matchedUser.fullName || matchedUser.email}`,
+              description: `Tap the ${callType} call icon to start ringing.`,
+            });
+          }
+        });
+      }
+      return;
+    }
+
+    toast({
+      variant: 'destructive',
+      title: 'Contact not found',
+      description: `No channel or colleague matched "${callTarget || chatTarget}".`,
+    });
+  }, [user, rawConversations, allUsers, conversations]);
 
   const handleAcceptIncomingCall = (conv: Conversation, withVideo: boolean) => {
     if (!db || !user || !conv.activeCall) return;

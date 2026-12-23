@@ -60,6 +60,10 @@ interface RegistrationFormModalProps {
   defaultIsSchool?: boolean;
   defaultSchoolName?: string;
   existingSchools?: string[];
+  externalOpen?: boolean;
+  onExternalOpenChange?: (open: boolean) => void;
+  initialSlip?: ExtractedFaydaSlip | null;
+  hideTrigger?: boolean;
 }
 
 export function RegistrationFormModal({
@@ -69,8 +73,17 @@ export function RegistrationFormModal({
   defaultIsSchool = false,
   defaultSchoolName = '',
   existingSchools,
+  externalOpen,
+  onExternalOpenChange,
+  initialSlip,
+  hideTrigger = false,
 }: RegistrationFormModalProps) {
-  const [open, setOpen] = useState(false);
+  const [internalOpen, setInternalOpen] = useState(false);
+  const open = typeof externalOpen === 'boolean' ? externalOpen : internalOpen;
+  const setOpen = (next: boolean) => {
+    if (onExternalOpenChange) onExternalOpenChange(next);
+    if (typeof externalOpen !== 'boolean') setInternalOpen(next);
+  };
   const [bulkOpen, setBulkOpen] = useState(false);
   const { toast } = useToast();
   const db = useFirestore();
@@ -302,6 +315,18 @@ export function RegistrationFormModal({
     }
   }, [open, mode, profile?.fullName, form]);
 
+  const appliedSlipRef = useRef<ExtractedFaydaSlip | null>(null);
+  useEffect(() => {
+    if (!open) {
+      appliedSlipRef.current = null;
+      return;
+    }
+    if (mode === 'add' && initialSlip && appliedSlipRef.current !== initialSlip) {
+      appliedSlipRef.current = initialSlip;
+      handleApplyExtractedSlip(initialSlip);
+    }
+  }, [open, mode, initialSlip]);
+
   const handleApplyExtractedSlip = (slip: ExtractedFaydaSlip) => {
     if (slip.fullNameEnglish) {
       form.setValue('applicantName', slip.fullNameEnglish, { shouldValidate: true, shouldDirty: true });
@@ -413,17 +438,19 @@ export function RegistrationFormModal({
   return (
     <>
     <Dialog open={open} onOpenChange={setOpen}>
-      <DialogTrigger asChild>
-        {trigger || (
-          <Button className={mode === 'add' ? "bg-primary hover:bg-primary/90 text-primary-foreground font-semibold" : "h-7 text-[10px] px-3 font-semibold text-muted-foreground hover:text-foreground"}>
-            {mode === 'add' ? (
-              <><Plus className="mr-2 h-4 w-4" /> {t.registrationModal.addRegistrationBtn}</>
-            ) : (
-              t.registrationModal.editBtn
-            )}
-          </Button>
-        )}
-      </DialogTrigger>
+      {!hideTrigger && (
+        <DialogTrigger asChild>
+          {trigger || (
+            <Button className={mode === 'add' ? "bg-primary hover:bg-primary/90 text-primary-foreground font-semibold" : "h-7 text-[10px] px-3 font-semibold text-muted-foreground hover:text-foreground"}>
+              {mode === 'add' ? (
+                <><Plus className="mr-2 h-4 w-4" /> {t.registrationModal.addRegistrationBtn}</>
+              ) : (
+                t.registrationModal.editBtn
+              )}
+            </Button>
+          )}
+        </DialogTrigger>
+      )}
       <DialogContent className="w-[calc(100%-1.5rem)] sm:max-w-[560px] p-0 overflow-hidden rounded-2xl border border-white/60 dark:border-white/10 shadow-2xl glass-card-surface max-h-[92dvh] overflow-y-auto">
         <DialogHeader className="p-4 sm:p-6 border-b border-white/60 dark:border-white/10 bg-white/40 dark:bg-white/[0.03]">
           <DialogTitle className="text-lg sm:text-xl font-bold text-foreground flex items-center gap-2.5 pr-6">

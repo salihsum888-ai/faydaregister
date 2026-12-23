@@ -213,6 +213,32 @@ export function RegistrationsList({ initialRegistrations }: RegistrationsListPro
     }
   }, [isRidScannerOpen]);
 
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const initialQuery = (params.get('search') || params.get('q') || '').trim();
+    if (initialQuery) {
+      setSearch(initialQuery);
+      setCurrentPage(1);
+      params.delete('search');
+      params.delete('q');
+      const nextQs = params.toString();
+      const nextUrl = `${window.location.pathname}${nextQs ? `?${nextQs}` : ''}${window.location.hash}`;
+      window.history.replaceState(null, '', nextUrl);
+    }
+
+    const onApplySearch = (event: Event) => {
+      const detail = (event as CustomEvent<{ query?: string }>).detail;
+      const query = (detail?.query || '').trim();
+      if (!query) return;
+      setSearch(query);
+      setCurrentPage(1);
+    };
+
+    window.addEventListener('fayda:apply-search', onApplySearch);
+    return () => window.removeEventListener('fayda:apply-search', onApplySearch);
+  }, []);
+
   const extracted29DigitRids = useMemo(() => {
     const matches = scannerTextInput.replace(/\s+/g, '').match(/\d{29}/g);
     return matches ? Array.from(new Set(matches)) : [];

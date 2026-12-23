@@ -79,12 +79,24 @@ export function DailyReportAutofillModal({
 
   const analysis = useMemo(
     () =>
-      analyzeDailyReportsFromRecords(registrations, existingReports, {
-        excludeSameDayDuplicates,
-        excludeRepeatPhones,
-        unknownCarrierTarget,
-      }),
-    [registrations, existingReports, excludeSameDayDuplicates, excludeRepeatPhones, unknownCarrierTarget]
+      open
+        ? analyzeDailyReportsFromRecords(registrations, existingReports, {
+            excludeSameDayDuplicates,
+            excludeRepeatPhones,
+            unknownCarrierTarget,
+          })
+        : {
+            totalRecordsScanned: 0,
+            recordsWithoutDate: 0,
+            totalMissingDates: 0,
+            totalOutdatedDates: 0,
+            totalSyncedDates: 0,
+            totalRepeatPhones: 0,
+            totalSameDayDuplicates: 0,
+            totalUnknownPhones: 0,
+            rows: [],
+          },
+    [open, registrations, existingReports, excludeSameDayDuplicates, excludeRepeatPhones, unknownCarrierTarget]
   );
 
   // Auto-select all missing dates whenever the modal opens or analysis resets

@@ -37,6 +37,7 @@ import {
   Download,
   Square,
   Sparkles,
+  AudioLines,
 } from 'lucide-react';
 import { collection, doc, limit, query, where } from 'firebase/firestore';
 import { Button } from '@/components/ui/button';
@@ -51,6 +52,7 @@ import {
   type KokoroStatus,
   type VoicePrefs,
   clearKokoroCache,
+  cancelKokoroDownload,
   downloadKokoroModel,
   isKokoroLoaded,
   readVoicePrefs,
@@ -59,6 +61,14 @@ import {
   stopSpeaking,
 } from '@/lib/kokoro-voice';
 import { matchFaydiCommand } from '@/lib/faydi-commands';
+import {
+  ACCEPTED_SLIP_IMAGE_TYPES,
+  MAX_RAW_SLIP_BYTES,
+  prepareSlipImageForOcr,
+  type ExtractedFaydaSlip,
+} from '@/lib/fayda-slip';
+import { RegistrationFormModal } from '@/components/registrations/registration-form-modal';
+import { useToast } from '@/hooks/use-toast';
 
 type AssistantTab = 'chat' | 'pulse' | 'guide';
 
@@ -216,7 +226,7 @@ export function FaydaAiAssistant() {
   // Voice (Kokoro neural TTS + SpeechRecognition mic) state
   const [voicePrefs, setVoicePrefs] = useState<VoicePrefs>({
     voiceId: 'af_heart',
-    autoSpeak: true,
+    autoSpeak: false,
     kokoroDownloadedBefore: false,
   });
   const [kokoroStatus, setKokoroStatus] = useState<KokoroStatus>('idle');
@@ -226,14 +236,36 @@ export function FaydaAiAssistant() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
+  const [isVoiceMode, setIsVoiceMode] = useState(false);
   const [interimTranscript, setInterimTranscript] = useState('');
   const [micSupported, setMicSupported] = useState(true);
   const [micError, setMicError] = useState<string | null>(null);
+  const [isSlipDragOver, setIsSlipDragOver] = useState(false);
+  const [isProcessingSlip, setIsProcessingSlip] = useState(false);
+  const [slipStatusText, setSlipStatusText] = useState<string | null>(null);
+  const [droppedSlip, setDroppedSlip] = useState<ExtractedFaydaSlip | null>(null);
+  const [isDroppedFormOpen, setIsDroppedFormOpen] = useState(false);
+  const [floatingNotice, setFloatingNotice] = useState<string | null>(null);
+  const { toast } = useToast();
 
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const launcherWrapRef = useRef<HTMLDivElement>(null);
   const launcherRef = useRef<HTMLButtonElement>(null);
   const headerCharRef = useRef<HTMLButtonElement>(null);
+  const isSleepyRef = useRef(false);
+  const lastSleepResetRef = useRef(0);
+  const isDesktopRef = useRef(false);
+  const followGlideYRef = useRef(0);
+  const lookTargetRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
+  const dragLiveOffsetRef = useRef<{ offsetX: number; offsetY: number } | null>(null);
+  const kokoroCancelledRef = useRef(false);
+  const voiceModeRef = useRef(false);
+  const mountedRef = useRef(true);
+  const dragEnterDepthRef = useRef(0);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const autoListenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const startListeningRef = useRef<(() => void) | null>(null);
   const moodTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sleepTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tipTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -274,8 +306,17 @@ export function FaydaAiAssistant() {
       setIsReducedMotion(mq.matches);
       const onChange = (e: MediaQueryListEvent) => setIsReducedMotion(e.matches);
       mq.addEventListener('change', onChange);
+
+      const desktopMq = window.matchMedia('(min-width: 1024px)');
+      isDesktopRef.current = desktopMq.matches;
+      const onDesktopChange = (e: MediaQueryListEvent) => {
+        isDesktopRef.current = e.matches;
+      };
+      desktopMq.addEventListener('change', onDesktopChange);
+
       return () => {
         mq.removeEventListener('change', onChange);
+        desktopMq.removeEventListener('change', onDesktopChange);
         stopSpeaking();
         try {
           recognitionRef.current?.abort();
@@ -382,24 +423,37 @@ export function FaydaAiAssistant() {
   }, [clampOffsets]);
 
   useEffect(() => {
+    isSleepyRef.current = isSleepy;
+  }, [isSleepy]);
+
+  useEffect(() => {
     if (isHiddenRoute || !user) return;
 
     const resetSleepTimer = () => {
-      setIsSleepy(false);
+      const now = Date.now();
+      if (isSleepyRef.current) {
+        isSleepyRef.current = false;
+        setIsSleepy(false);
+      }
+      if (now - lastSleepResetRef.current < 2000) return;
+      lastSleepResetRef.current = now;
       if (sleepTimeoutRef.current) clearTimeout(sleepTimeoutRef.current);
       sleepTimeoutRef.current = setTimeout(() => {
+        isSleepyRef.current = true;
         setIsSleepy(true);
       }, 45_000);
     };
 
+    lastSleepResetRef.current = 0;
     resetSleepTimer();
 
-    let rafId = 0;
+    let lookRafId = 0;
+    let scrollRafId = 0;
     let pendingPointer: { x: number; y: number } | null = null;
 
     const applyLook = () => {
-      rafId = 0;
-      if (!pendingPointer) return;
+      lookRafId = 0;
+      if (!pendingPointer || dragStateRef.current.active) return;
       const anchor = isOpen ? headerCharRef.current : launcherRef.current;
       if (!anchor) return;
       const rect = anchor.getBoundingClientRect();
@@ -409,46 +463,67 @@ export function FaydaAiAssistant() {
       const dy = pendingPointer.y - cy;
       const dist = Math.hypot(dx, dy) || 1;
       const strength = Math.min(1, dist / 260);
-      setLookTarget({
-        x: (dx / dist) * strength,
-        y: (dy / dist) * strength,
-      });
+      const nextX = Math.round(((dx / dist) * strength) * 20) / 20;
+      const nextY = Math.round(((dy / dist) * strength) * 20) / 20;
+
+      if (
+        Math.abs(nextX - lookTargetRef.current.x) >= 0.08 ||
+        Math.abs(nextY - lookTargetRef.current.y) >= 0.08
+      ) {
+        lookTargetRef.current = { x: nextX, y: nextY };
+        setLookTarget({ x: nextX, y: nextY });
+      }
 
       if (!isOpen && prefs.followEnabled && !isReducedMotion && !dragStateRef.current.active) {
-        const isDesktop = window.matchMedia('(min-width: 1024px)').matches;
-        if (isDesktop && prefs.offsetY < 40) {
+        if (isDesktopRef.current && prefs.offsetY < 40) {
           const ratio = Math.max(0, Math.min(1, pendingPointer.y / window.innerHeight));
           const targetGlide = -Math.round((1 - ratio) * 44);
-          setFollowGlideY(targetGlide);
-        } else {
+          if (Math.abs(targetGlide - followGlideYRef.current) >= 4) {
+            followGlideYRef.current = targetGlide;
+            setFollowGlideY(targetGlide);
+          }
+        } else if (followGlideYRef.current !== 0) {
+          followGlideYRef.current = 0;
           setFollowGlideY(0);
         }
       }
     };
 
+    const applyScrollGlide = () => {
+      scrollRafId = 0;
+      if (isOpen || !prefs.followEnabled || isReducedMotion || dragStateRef.current.active) return;
+      if (!isDesktopRef.current || prefs.offsetY >= 40) return;
+      const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+      const progress = Math.min(1, Math.max(0, window.scrollY / maxScroll));
+      const targetGlide = -Math.round(progress * 52);
+      if (Math.abs(targetGlide - followGlideYRef.current) >= 4) {
+        followGlideYRef.current = targetGlide;
+        setFollowGlideY(targetGlide);
+      }
+    };
+
     const onPointerMove = (e: PointerEvent) => {
       resetSleepTimer();
-      if (!prefs.followEnabled || isReducedMotion) return;
+      if (!prefs.followEnabled || isReducedMotion || dragStateRef.current.active) return;
       pendingPointer = { x: e.clientX, y: e.clientY };
-      if (!rafId) {
-        rafId = window.requestAnimationFrame(applyLook);
+      if (!lookRafId) {
+        lookRafId = window.requestAnimationFrame(applyLook);
       }
     };
 
     const onScroll = () => {
       resetSleepTimer();
       if (isOpen || !prefs.followEnabled || isReducedMotion || dragStateRef.current.active) return;
-      const isDesktop = window.matchMedia('(min-width: 1024px)').matches;
-      if (!isDesktop || prefs.offsetY >= 40) return;
-      const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-      const progress = Math.min(1, Math.max(0, window.scrollY / maxScroll));
-      setFollowGlideY(-Math.round(progress * 52));
+      if (!scrollRafId) {
+        scrollRafId = window.requestAnimationFrame(applyScrollGlide);
+      }
     };
 
     window.addEventListener('pointermove', onPointerMove, { passive: true });
     window.addEventListener('scroll', onScroll, { passive: true });
     return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
+      if (lookRafId) window.cancelAnimationFrame(lookRafId);
+      if (scrollRafId) window.cancelAnimationFrame(scrollRafId);
       if (sleepTimeoutRef.current) clearTimeout(sleepTimeoutRef.current);
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('scroll', onScroll);
@@ -457,6 +532,8 @@ export function FaydaAiAssistant() {
 
   useEffect(() => {
     if (!prefs.followEnabled || isReducedMotion) {
+      followGlideYRef.current = 0;
+      lookTargetRef.current = { x: 0, y: 0 };
       setFollowGlideY(0);
       setLookTarget({ x: 0, y: 0 });
     }
@@ -468,19 +545,23 @@ export function FaydaAiAssistant() {
   }, [db, user?.uid, isHiddenRoute]);
   const { data: profile } = useDoc<UserProfile>(userProfileRef);
 
+  const hasProfile = Boolean(profile);
   const isAdmin = profile?.role === 'admin';
+  const userId = user?.uid || null;
 
+  // Depend only on stable primitives (userId, hasProfile, isAdmin) — NOT the profile object,
+  // because the 35s presence heartbeat updates users/{uid} and would otherwise re-fetch 5,000 docs!
   const registrationsQuery = useMemoFirebase(() => {
-    if (!db || !user || !isOpen || !profile || isHiddenRoute) return null;
+    if (!db || !userId || !isOpen || !hasProfile || isHiddenRoute) return null;
     if (isAdmin) {
       return query(collection(db, 'registrations'), limit(5000));
     }
     return query(
       collection(db, 'registrations'),
-      where('assignedReviewerId', '==', user.uid),
+      where('assignedReviewerId', '==', userId),
       limit(5000)
     );
-  }, [db, user, isOpen, profile, isAdmin, isHiddenRoute]);
+  }, [db, userId, isOpen, hasProfile, isAdmin, isHiddenRoute]);
 
   const { data: registrations, isLoading: isRegsLoading } = useCollection<Registration>(registrationsQuery);
 
@@ -584,8 +665,29 @@ export function FaydaAiAssistant() {
     };
   }, [isOpen, activeTab]);
 
+  const showFloatingNotice = useCallback((text: string, durationMs = 3600) => {
+    setFloatingNotice(text);
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = setTimeout(() => {
+      setFloatingNotice((prev) => (prev === text ? null : prev));
+    }, durationMs);
+  }, []);
+
+  useEffect(() => {
+    voiceModeRef.current = isVoiceMode;
+  }, [isVoiceMode]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (autoListenTimerRef.current) clearTimeout(autoListenTimerRef.current);
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
   const speakMessage = useCallback(
-    (text: string, msgId?: string) => {
+    (text: string, msgId?: string, opts?: { resumeVoice?: boolean }) => {
       setSpeakingMsgId(msgId || null);
       void speakWithBestVoice(text, {
         voiceId: voicePrefs.voiceId,
@@ -597,6 +699,15 @@ export function FaydaAiAssistant() {
         onEnd: () => {
           setIsSpeaking(false);
           setSpeakingMsgId(null);
+          if (opts?.resumeVoice && voiceModeRef.current && mountedRef.current) {
+            if (autoListenTimerRef.current) clearTimeout(autoListenTimerRef.current);
+            // Small pause lets speaker audio clear so the mic does not capture Faydi's own voice
+            autoListenTimerRef.current = setTimeout(() => {
+              if (voiceModeRef.current && mountedRef.current) {
+                startListeningRef.current?.();
+              }
+            }, 300);
+          }
         },
       });
     },
@@ -604,6 +715,10 @@ export function FaydaAiAssistant() {
   );
 
   const handleStopSpeaking = useCallback(() => {
+    if (autoListenTimerRef.current) {
+      clearTimeout(autoListenTimerRef.current);
+      autoListenTimerRef.current = null;
+    }
     stopSpeaking();
     setIsSpeaking(false);
     setSpeakingMsgId(null);
@@ -611,24 +726,41 @@ export function FaydaAiAssistant() {
 
   const handleDownloadKokoro = useCallback(async () => {
     if (kokoroStatus === 'downloading') return;
+    kokoroCancelledRef.current = false;
     setKokoroStatus('downloading');
     setKokoroError(null);
     setKokoroProgress(3);
     try {
       await downloadKokoroModel((pct, label) => {
+        if (kokoroCancelledRef.current) return;
         setKokoroProgress(pct);
         setKokoroFileLabel(label);
       });
+      if (kokoroCancelledRef.current) return;
       setKokoroStatus('ready');
       setKokoroProgress(100);
       setKokoroFileLabel('');
       updateVoicePrefs({ kokoroDownloadedBefore: true });
       triggerTemporaryMood('happy', 1800);
     } catch (err) {
+      if (kokoroCancelledRef.current) {
+        setKokoroStatus('idle');
+        setKokoroError(null);
+        return;
+      }
       setKokoroStatus('error');
       setKokoroError(err instanceof Error ? err.message : t.aiAssistant.voiceDownloadError);
     }
   }, [kokoroStatus, updateVoicePrefs, triggerTemporaryMood, t.aiAssistant.voiceDownloadError]);
+
+  const handleCancelKokoro = useCallback(() => {
+    kokoroCancelledRef.current = true;
+    cancelKokoroDownload();
+    setKokoroStatus('idle');
+    setKokoroProgress(0);
+    setKokoroFileLabel('');
+    setKokoroError(null);
+  }, []);
 
   const handleClearKokoro = useCallback(async () => {
     await clearKokoroCache();
@@ -641,9 +773,13 @@ export function FaydaAiAssistant() {
   }, [updateVoicePrefs]);
 
   const sendMessage = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, options?: { fromVoice?: boolean }) => {
       const text = rawText.trim();
       if (!text || isSending || !user) return;
+      const shouldSpeak = Boolean(options?.fromVoice || voiceModeRef.current || voicePrefs.autoSpeak);
+      const resumeVoiceAfter = Boolean(
+        (options?.fromVoice || voiceModeRef.current) && voiceModeRef.current
+      );
 
       setActiveTab('chat');
       setMicError(null);
@@ -700,10 +836,51 @@ export function FaydaAiAssistant() {
             router.push('/daily-registrations?autofill=1');
           }
           setIsOpen(false);
+        } else if (action?.type === 'search') {
+          const encoded = encodeURIComponent(action.query);
+          const onSamePage =
+            pathname === action.href ||
+            (action.href === '/full-registration' && pathname === '/registrations');
+          if (onSamePage) {
+            window.dispatchEvent(
+              new CustomEvent('fayda:apply-search', { detail: { query: action.query } })
+            );
+          } else {
+            router.push(`${action.href}?search=${encoded}`);
+          }
+          showFloatingNotice(commandResult.reply, 3400);
+          setIsOpen(false);
+        } else if (action?.type === 'comm_call') {
+          const qs = `call=${encodeURIComponent(action.target)}&callType=${action.callType}`;
+          voiceModeRef.current = false;
+          setIsVoiceMode(false);
+          router.push(`/communication?${qs}`);
+          showFloatingNotice(commandResult.reply, 3200);
+          setIsOpen(false);
+        } else if (action?.type === 'comm_chat') {
+          const qs = `chat=${encodeURIComponent(action.target)}`;
+          router.push(`/communication?${qs}`);
+          showFloatingNotice(commandResult.reply, 3200);
+          setIsOpen(false);
         }
 
-        if (action?.type !== 'stop_speaking' && voicePrefs.autoSpeak) {
-          speakMessage(commandResult.reply, replyId);
+        if (!isOpen) {
+          showFloatingNotice(commandResult.reply, 3800);
+        }
+
+        const staysInPanel =
+          action?.type !== 'close_panel' &&
+          action?.type !== 'navigate' &&
+          action?.type !== 'open_daily_autofill' &&
+          action?.type !== 'comm_call' &&
+          action?.type !== 'comm_chat';
+        if (action?.type !== 'stop_speaking' && shouldSpeak) {
+          speakMessage(commandResult.reply, replyId, {
+            resumeVoice: resumeVoiceAfter && staysInPanel,
+          });
+        } else if (action?.type === 'stop_speaking') {
+          voiceModeRef.current = false;
+          setIsVoiceMode(false);
         } else if (!action) {
           triggerTemporaryMood('happy', 1500);
         }
@@ -761,10 +938,13 @@ export function FaydaAiAssistant() {
             content: replyText,
           },
         ]);
-        if (voicePrefs.autoSpeak) {
-          speakMessage(replyText, replyId);
+        if (shouldSpeak) {
+          speakMessage(replyText, replyId, { resumeVoice: resumeVoiceAfter });
         } else {
           triggerTemporaryMood('speaking', 2200);
+        }
+        if (!isOpen) {
+          showFloatingNotice(replyText.length > 110 ? `${replyText.slice(0, 107)}...` : replyText, 4800);
         }
       } catch (err) {
         const errorText = err instanceof Error ? err.message : t.aiAssistant.errorGeneric;
@@ -778,6 +958,9 @@ export function FaydaAiAssistant() {
             retryPrompt: text,
           },
         ]);
+        if (!isOpen) {
+          showFloatingNotice(errorText, 4200);
+        }
         triggerTemporaryMood('alert', 3200);
       } finally {
         setIsSending(false);
@@ -801,6 +984,8 @@ export function FaydaAiAssistant() {
       router,
       voicePrefs.autoSpeak,
       speakMessage,
+      isOpen,
+      showFloatingNotice,
     ]
   );
 
@@ -852,60 +1037,199 @@ export function FaydaAiAssistant() {
 
     handleStopSpeaking();
 
-    const recognition = new RecognitionCtor();
-    const langMap: Record<typeof locale, string> = {
-      en: 'en-US',
-      am: 'am-ET',
-      om: 'om-ET',
-      so: 'so-SO',
-    };
-    recognition.lang = langMap[locale] || 'en-US';
-    recognition.continuous = false;
-    recognition.interimResults = true;
+    const startRecognition = (langOverride?: string) => {
+      const recognition = new RecognitionCtor();
+      const langMap: Record<typeof locale, string> = {
+        en: 'en-US',
+        am: 'am-ET',
+        om: 'en-US', // Web Speech API widely rejects om-ET; default to en-US so listening works
+        so: 'en-US', // Web Speech API widely rejects so-SO; default to en-US so listening works
+      };
+      const targetLang = langOverride || langMap[locale] || 'en-US';
+      recognition.lang = targetLang;
+      recognition.continuous = false;
+      recognition.interimResults = true;
 
-    let finalText = '';
-    recognition.onresult = (event) => {
-      let interim = '';
-      let finalChunk = '';
-      for (let i = 0; i < event.results.length; i += 1) {
-        const res = event.results[i];
-        const transcript = res[0]?.transcript || '';
-        if (res.isFinal) finalChunk += transcript;
-        else interim += transcript;
-      }
-      if (finalChunk.trim()) finalText = finalChunk.trim();
-      setInterimTranscript((finalChunk || interim).trim());
-    };
+      let finalText = '';
+      let lastTranscript = '';
+      let retryingFallback = false;
+      let hadError = false;
 
-    recognition.onerror = (event) => {
-      if (event.error && event.error !== 'no-speech' && event.error !== 'aborted') {
+      recognition.onresult = (event) => {
+        let interim = '';
+        let finalChunk = '';
+        for (let i = 0; i < event.results.length; i += 1) {
+          const res = event.results[i];
+          const transcript = res[0]?.transcript || '';
+          if (res.isFinal) finalChunk += transcript;
+          else interim += transcript;
+        }
+        const combined = (finalChunk || interim).trim();
+        if (finalChunk.trim()) finalText = finalChunk.trim();
+        if (combined) lastTranscript = combined;
+        setInterimTranscript(combined);
+      };
+
+      recognition.onerror = (event) => {
+        const code = event.error || '';
+        if (code === 'aborted') return;
+
+        if (code === 'language-not-supported' && targetLang !== 'en-US') {
+          retryingFallback = true;
+          try {
+            recognition.abort();
+          } catch {
+            // Ignore
+          }
+          startRecognition('en-US');
+          return;
+        }
+
+        hadError = true;
+        if (code === 'not-allowed' || code === 'service-not-allowed') {
+          voiceModeRef.current = false;
+          setIsVoiceMode(false);
+          const msg =
+            'Microphone access is blocked. Allow mic permission in your browser or open the app in a full tab.';
+          setMicError(msg);
+          showFloatingNotice(msg, 4500);
+        } else if (code === 'no-speech') {
+          if (voiceModeRef.current && mountedRef.current) {
+            const msg = 'Still listening — go ahead and speak.';
+            setMicError(msg);
+            autoListenTimerRef.current = setTimeout(() => {
+              if (voiceModeRef.current && mountedRef.current) {
+                startListeningRef.current?.();
+              }
+            }, 450);
+          } else {
+            const msg = "I didn't hear anything — tap the mic and speak clearly.";
+            setMicError(msg);
+            showFloatingNotice(msg, 3600);
+          }
+        } else if (code === 'network') {
+          voiceModeRef.current = false;
+          setIsVoiceMode(false);
+          const msg = 'Voice recognition needs internet access (try Chrome or Edge).';
+          setMicError(msg);
+          showFloatingNotice(msg, 4200);
+        } else if (code === 'audio-capture') {
+          voiceModeRef.current = false;
+          setIsVoiceMode(false);
+          const msg = 'No microphone detected. Check your device microphone and try again.';
+          setMicError(msg);
+          showFloatingNotice(msg, 4200);
+        } else {
+          setMicError(t.aiAssistant.micError);
+          showFloatingNotice(t.aiAssistant.micError, 3600);
+        }
+        setIsListening(false);
+        setInterimTranscript('');
+      };
+
+      recognition.onend = () => {
+        if (retryingFallback) return;
+        setIsListening(false);
+        setInterimTranscript('');
+        recognitionRef.current = null;
+        const spoken = (finalText || lastTranscript).trim();
+        if (spoken) {
+          setInput('');
+          setMicError(null);
+          void sendMessage(spoken, { fromVoice: true });
+        } else if (!hadError) {
+          if (voiceModeRef.current && mountedRef.current) {
+            autoListenTimerRef.current = setTimeout(() => {
+              if (voiceModeRef.current && mountedRef.current) {
+                startListeningRef.current?.();
+              }
+            }, 350);
+          } else {
+            const msg = "I didn't catch that — tap the mic and try speaking again.";
+            setMicError(msg);
+            showFloatingNotice(msg, 3400);
+          }
+        }
+      };
+
+      recognitionRef.current = recognition;
+      setIsListening(true);
+      setInterimTranscript('');
+      setIsSleepy(false);
+      try {
+        recognition.start();
+      } catch {
+        setIsListening(false);
         setMicError(t.aiAssistant.micError);
+        showFloatingNotice(t.aiAssistant.micError, 3600);
       }
-      setIsListening(false);
-      setInterimTranscript('');
     };
 
-    recognition.onend = () => {
-      setIsListening(false);
-      setInterimTranscript('');
+    startRecognition();
+  }, [
+    isListening,
+    locale,
+    handleStopSpeaking,
+    sendMessage,
+    showFloatingNotice,
+    t.aiAssistant.micUnsupported,
+    t.aiAssistant.micError,
+  ]);
+
+  useEffect(() => {
+    startListeningRef.current = () => {
+      if (!isListening) {
+        toggleListening();
+      }
+    };
+  }, [isListening, toggleListening]);
+
+  const toggleVoiceMode = useCallback(() => {
+    if (isVoiceMode || voiceModeRef.current) {
+      voiceModeRef.current = false;
+      setIsVoiceMode(false);
+      handleStopSpeaking();
+      try {
+        recognitionRef.current?.abort();
+      } catch {
+        // Ignore
+      }
       recognitionRef.current = null;
-      if (finalText.trim()) {
-        setInput('');
-        void sendMessage(finalText.trim());
-      }
-    };
-
-    recognitionRef.current = recognition;
-    setIsListening(true);
-    setActiveTab('chat');
-    setIsSleepy(false);
-    try {
-      recognition.start();
-    } catch {
       setIsListening(false);
-      setMicError(t.aiAssistant.micError);
+      setInterimTranscript('');
+      setMicError(null);
+      return;
     }
-  }, [isListening, locale, handleStopSpeaking, sendMessage, t.aiAssistant.micUnsupported, t.aiAssistant.micError]);
+
+    if (!micSupported) {
+      setMicError(t.aiAssistant.micUnsupported);
+      showFloatingNotice(t.aiAssistant.micUnsupported, 3800);
+      return;
+    }
+
+    voiceModeRef.current = true;
+    setIsVoiceMode(true);
+    if (isOpen) {
+      setActiveTab('chat');
+    } else {
+      showFloatingNotice('Hands-free on — try "search ...", "call ..." or "daily report".', 3600);
+    }
+    setMicError(null);
+    updateVoicePrefs({ autoSpeak: true });
+    if (!isListening) {
+      toggleListening();
+    }
+  }, [
+    isVoiceMode,
+    micSupported,
+    handleStopSpeaking,
+    isListening,
+    toggleListening,
+    updateVoicePrefs,
+    isOpen,
+    showFloatingNotice,
+    t.aiAssistant.micUnsupported,
+  ]);
 
   const handleRetry = useCallback(
     (errorMsgId: string, prompt: string) => {
@@ -949,11 +1273,15 @@ export function FaydaAiAssistant() {
       state.moved = true;
       setIsDragging(true);
       setShowTipBubble(false);
+      followGlideYRef.current = 0;
       setFollowGlideY(0);
     }
     if (state.moved) {
       const clamped = clampOffsets(state.baseOffsetX - dx, state.baseOffsetY - dy);
-      setPrefs((prev) => ({ ...prev, ...clamped }));
+      dragLiveOffsetRef.current = clamped;
+      if (launcherWrapRef.current) {
+        launcherWrapRef.current.style.transform = `translate3d(${-clamped.offsetX}px, ${-clamped.offsetY}px, 0)`;
+      }
     }
   };
 
@@ -964,20 +1292,131 @@ export function FaydaAiAssistant() {
       e.currentTarget.releasePointerCapture(e.pointerId);
     }
     const wasDrag = state.moved;
+    const finalOffset = dragLiveOffsetRef.current;
     state.active = false;
     state.moved = false;
+    dragLiveOffsetRef.current = null;
     setIsDragging(false);
 
     if (wasDrag) {
-      setPrefs((prev) => {
-        saveStoredPrefs(prev);
-        return prev;
-      });
+      if (finalOffset) {
+        updatePrefs(finalOffset);
+      }
       triggerTemporaryMood('happy', 1000);
     } else {
       setShowTipBubble(false);
       setIsOpen(true);
       triggerTemporaryMood('wave', 1500);
+    }
+  };
+
+  const handleSlipFileDropped = useCallback(
+    async (file: File) => {
+      if (!user || isProcessingSlip) return;
+      if (!ACCEPTED_SLIP_IMAGE_TYPES.has((file.type || '').toLowerCase())) {
+        showFloatingNotice('Drop a PNG, JPG, or WebP slip image.', 3500);
+        toast({
+          variant: 'destructive',
+          title: 'Unsupported slip file',
+          description: 'Please drop a PNG, JPG, or WebP image of the Fayda slip.',
+        });
+        return;
+      }
+      if (file.size > MAX_RAW_SLIP_BYTES) {
+        showFloatingNotice('Slip image is too large (max 12 MB).', 3500);
+        toast({
+          variant: 'destructive',
+          title: 'Image too large',
+          description: 'Please choose a smaller Fayda slip image.',
+        });
+        return;
+      }
+
+      setIsProcessingSlip(true);
+      setSlipStatusText('Reading slip...');
+      setShowTipBubble(false);
+      setIsSleepy(false);
+      triggerTemporaryMood('thinking', 8000);
+
+      try {
+        const imageDataUrl = await prepareSlipImageForOcr(file);
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/extract-fayda', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({ imageDataUrl }),
+        });
+        const payload = await res.json().catch(() => null);
+        if (!res.ok || !payload?.data) {
+          throw new Error(payload?.error || 'Could not extract details from that slip.');
+        }
+
+        const slip = payload.data as ExtractedFaydaSlip;
+        setDroppedSlip(slip);
+        setIsDroppedFormOpen(true);
+        triggerTemporaryMood('happy', 2400);
+        const who = slip.fullNameEnglish || slip.registrationNumber || 'new registration';
+        showFloatingNotice(`Filled form for ${who}!`, 3200);
+        toast({
+          title: 'Slip scanned!',
+          description: `Opened the registration form pre-filled for ${who}.`,
+        });
+        if (voiceModeRef.current || voicePrefs.autoSpeak) {
+          speakMessage(`I scanned the slip and filled out the form for ${who}.`);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Could not scan that slip image.';
+        triggerTemporaryMood('alert', 2800);
+        showFloatingNotice(msg, 4200);
+        toast({
+          variant: 'destructive',
+          title: 'Slip scan failed',
+          description: msg,
+        });
+      } finally {
+        setIsProcessingSlip(false);
+        setSlipStatusText(null);
+      }
+    },
+    [user, isProcessingSlip, triggerTemporaryMood, showFloatingNotice, toast, voicePrefs.autoSpeak, speakMessage]
+  );
+
+  const handleLauncherDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    dragEnterDepthRef.current += 1;
+    setIsSlipDragOver(true);
+    setShowTipBubble(false);
+  };
+
+  const handleLauncherDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (!e.dataTransfer?.types?.includes('Files')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = 'copy';
+  };
+
+  const handleLauncherDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragEnterDepthRef.current = Math.max(0, dragEnterDepthRef.current - 1);
+    if (dragEnterDepthRef.current === 0) {
+      setIsSlipDragOver(false);
+    }
+  };
+
+  const handleLauncherDrop = (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dragEnterDepthRef.current = 0;
+    setIsSlipDragOver(false);
+    const file = e.dataTransfer?.files?.[0];
+    if (file) {
+      void handleSlipFileDropped(file);
     }
   };
 
@@ -988,6 +1427,10 @@ export function FaydaAiAssistant() {
   const lastMsg = messages[messages.length - 1];
   const activeMood: CompanionMood = isDragging
     ? 'drag'
+    : isProcessingSlip
+    ? 'thinking'
+    : isSlipDragOver
+    ? 'happy'
     : isSpeaking
     ? 'speaking'
     : isListening
@@ -1090,6 +1533,11 @@ export function FaydaAiAssistant() {
     <div className="no-print pointer-events-none">
       {!isOpen && (
         <div
+          ref={launcherWrapRef}
+          onDragEnter={handleLauncherDragEnter}
+          onDragOver={handleLauncherDragOver}
+          onDragLeave={handleLauncherDragLeave}
+          onDrop={handleLauncherDrop}
           style={{
             transform: `translate3d(${-prefs.offsetX}px, ${-prefs.offsetY + followGlideY}px, 0)`,
             transition: isDragging
@@ -1098,69 +1546,162 @@ export function FaydaAiAssistant() {
           }}
           className="fixed bottom-[calc(7.5rem+env(safe-area-inset-bottom,0px))] lg:bottom-5 right-3.5 lg:right-5 z-40 flex items-end gap-2.5"
         >
-          {showTipBubble && !isDragging && (
+          {(isSlipDragOver || isProcessingSlip || floatingNotice || isVoiceMode) && !isDragging && (
             <div
               className={cn(
-                'pointer-events-auto relative max-w-[235px] sm:max-w-[260px] rounded-2xl border border-border bg-card/95 backdrop-blur-xl px-3.5 py-2.5 shadow-xl text-left animate-in fade-in slide-in-from-bottom-2 duration-200',
+                'pointer-events-none relative max-w-[235px] sm:max-w-[260px] rounded-2xl border bg-card/95 backdrop-blur-xl px-3.5 py-2 shadow-xl text-left animate-in fade-in slide-in-from-bottom-2 duration-200',
+                isSlipDragOver || isProcessingSlip
+                  ? 'border-accent/70'
+                  : isVoiceMode && isListening
+                  ? 'border-accent/60'
+                  : 'border-border',
                 !isTipOnLeft && 'order-2'
               )}
             >
-              <button
-                type="button"
-                onClick={() => setShowTipBubble(false)}
-                aria-label={t.common.close}
-                className="absolute -top-2 -right-2 h-5 w-5 rounded-full border border-border bg-card text-muted-foreground hover:text-foreground flex items-center justify-center shadow-sm cursor-pointer"
-              >
-                <X className="h-3 w-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowTipBubble(false);
-                  setIsOpen(true);
-                  triggerTemporaryMood('wave', 1500);
-                }}
-                className="block w-full text-left cursor-pointer"
-              >
-                <p className="text-[11px] font-bold text-accent leading-tight">
-                  {t.aiAssistant.companionName}
-                </p>
-                <p className="text-[12px] text-foreground leading-snug mt-0.5">{currentTip}</p>
-              </button>
+              <p className="text-[11px] font-bold text-accent leading-tight flex items-center gap-1.5">
+                {isProcessingSlip && <Loader2 className="h-3 w-3 animate-spin" />}
+                {isSlipDragOver
+                  ? 'Drop slip to fill form'
+                  : isProcessingSlip
+                  ? slipStatusText || 'Reading slip...'
+                  : isListening
+                  ? 'Listening...'
+                  : isSpeaking
+                  ? 'Speaking...'
+                  : isVoiceMode
+                  ? 'Hands-free active'
+                  : t.aiAssistant.companionName}
+              </p>
+              <p className="text-[12px] text-foreground leading-snug mt-0.5">
+                {isSlipDragOver
+                  ? 'Release the Fayda slip image here'
+                  : isProcessingSlip
+                  ? 'Scanning details & opening registration form'
+                  : isListening
+                  ? interimTranscript || 'Say "search ...", "call ...", or "daily report"'
+                  : floatingNotice || (isVoiceMode ? 'Tap mic button to pause hands-free' : '')}
+              </p>
             </div>
           )}
 
-          <button
-            ref={launcherRef}
-            type="button"
-            onPointerDown={handleLauncherPointerDown}
-            onPointerMove={handleLauncherPointerMove}
-            onPointerUp={handleLauncherPointerUp}
-            onPointerCancel={handleLauncherPointerUp}
-            onPointerEnter={() => setIsHovered(true)}
-            onPointerLeave={() => setIsHovered(false)}
-            aria-label={t.aiAssistant.openBtn}
-            title={t.aiAssistant.dragHint}
-            className={cn(
-              'pointer-events-auto group relative flex flex-col items-center justify-center touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-full',
-              isDragging ? 'cursor-grabbing scale-105' : 'cursor-grab active:scale-95',
-              'transition-transform duration-150'
+          {showTipBubble &&
+            !isDragging &&
+            !isSlipDragOver &&
+            !isProcessingSlip &&
+            !floatingNotice &&
+            !isVoiceMode && (
+              <div
+                className={cn(
+                  'pointer-events-auto relative max-w-[235px] sm:max-w-[260px] rounded-2xl border border-border bg-card/95 backdrop-blur-xl px-3.5 py-2.5 shadow-xl text-left animate-in fade-in slide-in-from-bottom-2 duration-200',
+                  !isTipOnLeft && 'order-2'
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={() => setShowTipBubble(false)}
+                  aria-label={t.common.close}
+                  className="absolute -top-2 -right-2 h-5 w-5 rounded-full border border-border bg-card text-muted-foreground hover:text-foreground flex items-center justify-center shadow-sm cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTipBubble(false);
+                    setIsOpen(true);
+                    triggerTemporaryMood('wave', 1500);
+                  }}
+                  className="block w-full text-left cursor-pointer"
+                >
+                  <p className="text-[11px] font-bold text-accent leading-tight">
+                    {t.aiAssistant.companionName}
+                  </p>
+                  <p className="text-[12px] text-foreground leading-snug mt-0.5">{currentTip}</p>
+                </button>
+              </div>
             )}
-          >
-            <span className="relative flex h-[62px] w-[62px] sm:h-[68px] sm:w-[68px] items-center justify-center rounded-full bg-card/90 dark:bg-card/85 backdrop-blur-md border border-border/90 shadow-[0_14px_32px_rgba(11,18,56,0.2)] dark:shadow-[0_16px_36px_rgba(0,0,0,0.55)] group-hover:border-accent/60 transition-colors">
-              <FaydaCompanionCharacter
-                mood={activeMood}
-                size="md"
-                lookX={lookTarget.x}
-                lookY={lookTarget.y}
-                className="-mt-1"
+
+          <div className="pointer-events-auto relative flex flex-col items-center">
+            {micSupported && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleVoiceMode();
+                }}
+                aria-label={isVoiceMode ? 'Stop hands-free voice' : 'Start hands-free voice'}
+                title={isVoiceMode ? 'Stop hands-free voice' : 'Hands-free voice (no chat needed)'}
+                className={cn(
+                  'absolute -top-1.5 -left-1.5 z-10 h-7 w-7 rounded-full border flex items-center justify-center shadow-md transition-all cursor-pointer active:scale-95',
+                  isVoiceMode
+                    ? 'bg-accent text-accent-foreground border-accent scale-105'
+                    : 'bg-card text-muted-foreground hover:text-foreground border-border hover:border-accent/60'
+                )}
+              >
+                <AudioLines className={cn('h-3.5 w-3.5', isListening && 'animate-pulse')} />
+              </button>
+            )}
+
+            {isSlipDragOver && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-2 rounded-full border-2 border-dashed border-accent bg-accent/15 companion-drop-glow"
               />
-            </span>
-            <span className="hidden lg:inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full bg-card/95 border border-border text-[10px] font-bold text-foreground shadow-sm opacity-90 group-hover:opacity-100 whitespace-nowrap">
-              <Move className="h-2.5 w-2.5 text-accent" />
-              {t.aiAssistant.companionName}
-            </span>
-          </button>
+            )}
+            {isProcessingSlip && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-1.5 rounded-full border-2 border-transparent border-t-sky-500 border-r-accent companion-slip-spin"
+              />
+            )}
+            {isVoiceMode && isListening && !isSlipDragOver && !isProcessingSlip && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-1 rounded-full border-2 border-accent/60 companion-voice-ring"
+              />
+            )}
+
+            <button
+              ref={launcherRef}
+              type="button"
+              onPointerDown={handleLauncherPointerDown}
+              onPointerMove={handleLauncherPointerMove}
+              onPointerUp={handleLauncherPointerUp}
+              onPointerCancel={handleLauncherPointerUp}
+              onPointerEnter={() => setIsHovered(true)}
+              onPointerLeave={() => setIsHovered(false)}
+              aria-label={t.aiAssistant.openBtn}
+              title="Tap to chat · Drag to move · Drop a Fayda slip to auto-fill"
+              className={cn(
+                'group relative flex flex-col items-center justify-center touch-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background rounded-full',
+                isDragging ? 'cursor-grabbing scale-105' : 'cursor-grab active:scale-95',
+                isSlipDragOver
+                  ? 'companion-slip-wobble'
+                  : 'transition-transform duration-150'
+              )}
+            >
+              <span
+                className={cn(
+                  'relative flex h-[62px] w-[62px] sm:h-[68px] sm:w-[68px] items-center justify-center rounded-full bg-card/90 dark:bg-card/85 backdrop-blur-md border shadow-[0_14px_32px_rgba(11,18,56,0.2)] dark:shadow-[0_16px_36px_rgba(0,0,0,0.55)] transition-colors',
+                  isSlipDragOver || isProcessingSlip
+                    ? 'border-accent ring-2 ring-accent/40'
+                    : 'border-border/90 group-hover:border-accent/60'
+                )}
+              >
+                <FaydaCompanionCharacter
+                  mood={activeMood}
+                  size="md"
+                  lookX={lookTarget.x}
+                  lookY={lookTarget.y}
+                  className="-mt-1"
+                />
+              </span>
+              <span className="hidden lg:inline-flex items-center gap-1 mt-1 px-2 py-0.5 rounded-full bg-card/95 border border-border text-[10px] font-bold text-foreground shadow-sm opacity-90 group-hover:opacity-100 whitespace-nowrap">
+                <Move className="h-2.5 w-2.5 text-accent" />
+                {t.aiAssistant.companionName}
+              </span>
+            </button>
+          </div>
         </div>
       )}
 
@@ -1203,6 +1744,24 @@ export function FaydaAiAssistant() {
               </div>
             </div>
             <div className="flex items-center gap-1 shrink-0">
+              {micSupported && (
+                <Button
+                  type="button"
+                  variant={isVoiceMode ? 'default' : 'ghost'}
+                  size="icon"
+                  onClick={toggleVoiceMode}
+                  title={isVoiceMode ? 'Stop voice chat' : 'Start hands-free voice chat'}
+                  aria-label={isVoiceMode ? 'Stop voice chat' : 'Start hands-free voice chat'}
+                  className={cn(
+                    'h-10 w-10 lg:h-8 lg:w-8 rounded-xl lg:rounded-lg',
+                    isVoiceMode
+                      ? 'bg-accent text-accent-foreground hover:bg-accent/90'
+                      : 'text-muted-foreground hover:text-foreground hover:bg-background/80'
+                  )}
+                >
+                  <AudioLines className={cn('h-4 w-4', isVoiceMode && 'animate-pulse')} />
+                </Button>
+              )}
               {isSpeaking ? (
                 <Button
                   type="button"
@@ -1315,33 +1874,53 @@ export function FaydaAiAssistant() {
               >
                 {messages.length === 0 ? (
                   <div className="space-y-4 py-1">
-                    <div className="flex items-center gap-3.5 rounded-2xl bg-muted/50 border border-border/80 p-3.5">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          triggerTemporaryMood(manualMood === 'happy' ? 'wave' : 'happy', 1800)
-                        }
-                        aria-label={t.aiAssistant.tapToGreet}
-                        className="shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-2xl"
-                      >
-                        <FaydaCompanionCharacter
-                          mood={activeMood}
-                          size="lg"
-                          lookX={lookTarget.x}
-                          lookY={lookTarget.y}
-                        />
-                      </button>
-                      <div className="min-w-0 space-y-1">
-                        <p className="text-sm font-bold text-foreground leading-tight">
-                          {t.aiAssistant.welcomeTitle}
-                        </p>
-                        <p className="text-[12px] text-muted-foreground leading-relaxed">
-                          {t.aiAssistant.welcomeDesc}
-                        </p>
-                        <p className="text-[11px] font-medium text-accent pt-0.5">
-                          {t.aiAssistant.tapToGreet}
-                        </p>
+                    <div className="space-y-3">
+                      <div className="flex items-center gap-3.5 rounded-2xl bg-muted/50 border border-border/80 p-3.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            triggerTemporaryMood(manualMood === 'happy' ? 'wave' : 'happy', 1800)
+                          }
+                          aria-label={t.aiAssistant.tapToGreet}
+                          className="shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-2xl"
+                        >
+                          <FaydaCompanionCharacter
+                            mood={activeMood}
+                            size="lg"
+                            lookX={lookTarget.x}
+                            lookY={lookTarget.y}
+                          />
+                        </button>
+                        <div className="min-w-0 space-y-1">
+                          <p className="text-sm font-bold text-foreground leading-tight">
+                            {t.aiAssistant.welcomeTitle}
+                          </p>
+                          <p className="text-[12px] text-muted-foreground leading-relaxed">
+                            {t.aiAssistant.welcomeDesc}
+                          </p>
+                          <p className="text-[11px] font-medium text-accent pt-0.5">
+                            {t.aiAssistant.tapToGreet}
+                          </p>
+                        </div>
                       </div>
+
+                      {micSupported && (
+                        <button
+                          type="button"
+                          onClick={toggleVoiceMode}
+                          className={cn(
+                            'w-full flex items-center justify-center gap-2 min-h-[46px] px-4 py-2.5 rounded-xl text-xs font-bold transition-all cursor-pointer active:scale-[0.99] shadow-sm',
+                            isVoiceMode
+                              ? 'bg-accent text-accent-foreground hover:bg-accent/90'
+                              : 'bg-primary text-primary-foreground hover:bg-primary/90'
+                          )}
+                        >
+                          <AudioLines className={cn('h-4 w-4', isVoiceMode && 'animate-pulse')} />
+                          <span>
+                            {isVoiceMode ? 'Stop voice chat' : 'Talk to Faydi (listen & speak)'}
+                          </span>
+                        </button>
+                      )}
                     </div>
 
                     <div className="space-y-1.5">
@@ -1797,22 +2376,26 @@ export function FaydaAiAssistant() {
                 )}
 
                 <div className="flex flex-wrap gap-2">
-                  {kokoroStatus !== 'ready' ? (
+                  {kokoroStatus === 'downloading' ? (
                     <Button
                       type="button"
                       size="sm"
-                      disabled={kokoroStatus === 'downloading'}
+                      variant="outline"
+                      onClick={handleCancelKokoro}
+                      className="flex-1 h-9 rounded-xl text-xs font-semibold border-rose-500/40 text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
+                    >
+                      <X className="h-3.5 w-3.5 mr-1.5" />
+                      {t.common.cancel}
+                    </Button>
+                  ) : kokoroStatus !== 'ready' ? (
+                    <Button
+                      type="button"
+                      size="sm"
                       onClick={() => void handleDownloadKokoro()}
                       className="flex-1 h-9 rounded-xl text-xs font-bold bg-primary hover:bg-primary/90 text-primary-foreground"
                     >
-                      {kokoroStatus === 'downloading' ? (
-                        <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
-                      ) : (
-                        <Download className="h-3.5 w-3.5 mr-1.5" />
-                      )}
-                      {kokoroStatus === 'downloading'
-                        ? t.aiAssistant.voiceDownloading
-                        : t.aiAssistant.voiceDownloadBtn}
+                      <Download className="h-3.5 w-3.5 mr-1.5" />
+                      {t.aiAssistant.voiceDownloadBtn}
                     </Button>
                   ) : (
                     <Button
@@ -1962,6 +2545,16 @@ export function FaydaAiAssistant() {
           )}
         </section>
       )}
+      <RegistrationFormModal
+        mode="add"
+        hideTrigger
+        externalOpen={isDroppedFormOpen}
+        onExternalOpenChange={(nextOpen) => {
+          setIsDroppedFormOpen(nextOpen);
+          if (!nextOpen) setDroppedSlip(null);
+        }}
+        initialSlip={droppedSlip}
+      />
     </div>
   );
 }
